@@ -286,8 +286,8 @@ function LootMasterML:GetFrame()
     btnAnnounce:SetScript("OnLeave", self.HideInfoPopup)
 	btnAnnounce:SetPoint("LEFT",tbGPValueFrame,"RIGHT",10,0)
 	btnAnnounce:SetHeight(25)
-	btnAnnounce:SetWidth(120)
 	btnAnnounce:SetText("Анонсирование лута")
+	btnAnnounce:SetWidth(max(120, btnAnnounce:GetTextWidth() + 20))
     frame.btnAnnounce = btnAnnounce;
 
     local btnDiscard = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
