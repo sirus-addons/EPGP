@@ -7,11 +7,31 @@
 			Pass on loot == (GetOptOutOfLoot() == true)
 ]]
 
-LootMaster          = LibStub("AceAddon-3.0"):NewAddon("EPGPLootMaster", "AceConsole-3.0", "AceComm-3.0", "AceEvent-3.0", "AceTimer-3.0")
+LootMaster          = LibStub("AceAddon-3.0"):NewAddon("EPGPLootMaster", "AceConsole-3.0", "EPGP-AceComm-3.0", "AceEvent-3.0", "AceTimer-3.0")
 
 local version 	    = "0.4.8"
 local iVersion	    = 3
 local _G            = _G
+
+function LootMaster:GroupNames()
+    local names = {}
+    if IsInRaid() then
+        for i = 1, GetNumGroupMembers() do
+            local name = GetRaidRosterInfo(i)
+            if name then names[#names + 1] = Ambiguate(name, "none") end
+        end
+    else
+        for i = 1, GetNumSubgroupMembers() do
+            local name, realm = UnitName("party"..i)
+            if name then
+                if realm and realm ~= "" then name = name.."-"..realm end
+                names[#names + 1] = Ambiguate(name, "none")
+            end
+        end
+        names[#names + 1] = UnitName("player")
+    end
+    return names
+end
 
 function LootMaster:GetVersionString()
     return self.version;
@@ -120,7 +140,7 @@ function LootMaster:OnInitialize()
     self:RegisterComm("EPGPLMVRsp",	        "CommVersionCheckResponse")
 
       -- Check for updates versions in the guild
-    self:SendCommMessage("EPGPLMVChk",      iVersion .. "_" .. version, "GUILD")
+    if IsInGuild() then self:SendCommMessage("EPGPLMVChk", iVersion.."_"..version, "GUILD") end
 
     self:RegisterEvent("PLAYER_REGEN_DISABLED", "EnterCombat");
     self:RegisterEvent("PLAYER_REGEN_ENABLED", "LeaveCombat");
@@ -143,9 +163,10 @@ end
 function LootMaster:PostEnable()
     -- Inbound Chat Hooking
     ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER_INFORM",    LootMaster.ChatFrameFilter)
-    ChatFrame_AddMessageEventFilter("CHAT_MSG_PARTY",             LootMaster.ChatFrameFilter)
-    ChatFrame_AddMessageEventFilter("CHAT_MSG_RAID",              LootMaster.ChatFrameFilter)
-    ChatFrame_AddMessageEventFilter("CHAT_MSG_RAID_LEADER",       LootMaster.ChatFrameFilter)
+    for _, event in ipairs({"CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER", "CHAT_MSG_RAID",
+            "CHAT_MSG_RAID_LEADER", "CHAT_MSG_INSTANCE_CHAT", "CHAT_MSG_INSTANCE_CHAT_LEADER"}) do
+        ChatFrame_AddMessageEventFilter(event, LootMaster.ChatFrameFilter)
+    end
 end
 
 local lastMsgID = nil
@@ -177,17 +198,13 @@ function LootMaster:ChatFrameFilter(...)
 
 end
 
--- Preparation to fix the portal "bug" in naxx when handing out loot to players that have already
--- used to portal.
-local function EmulateLocal_CHAT_MSG_LOOT_proc(player, item, ...)
-    for i = 1, select( "#", ... ) do
-        local frame = select( i, ... )
-        local func = frame:GetScript('OnEvent');
-        pcall( func, frame, 'CHAT_MSG_LOOT', format(LOOT_ITEM, tostring(player), tostring(item)), '', '', '', '' )
+local function EmulateLocal_CHAT_MSG_LOOT(name, item)
+    local notify = LibStub("LibLootNotify-1.0", true)
+    if notify and notify.EmulateLoot then
+        notify:EmulateLoot(name, item)
+    elseif LootMasterML then
+        LootMasterML:CHAT_MSG_LOOT("CHAT_MSG_LOOT", format(LOOT_ITEM, name, item))
     end
-end
-local function EmulateLocal_CHAT_MSG_LOOT( player, item )
-    EmulateLocal_CHAT_MSG_LOOT_proc( player, item, GetFramesRegisteredForEvent('CHAT_MSG_LOOT') )
 end
 
 function LootMaster:SlashHandler( input )
@@ -235,6 +252,7 @@ function LootMaster:SlashHandler( input )
 
     elseif command=='config' or command=='c' or command=='options' or command=='o' then
 
+        if not LootMasterML then return self:Print("Для настроек включите модуль EPGP_Lootmaster_ML.") end
         InterfaceOptionsFrame_OpenToCategory("EPGPLootMaster")
 
     elseif command=='close' or command=='hide' then
@@ -244,20 +262,16 @@ function LootMaster:SlashHandler( input )
             LootMasterML.Hide(LootMasterML)
         end
 
-    elseif command=='open' or command=='show' then
+    elseif command=='open' or command=='show' or command=='toggle' or command=='toggel' then
 
-        if LootMasterML then
-            LootMasterML.Show(LootMasterML)
-        end
-
-    elseif command=='toggle' or command=='toggel' then
-
-        if LootMasterML then
-            if LootMasterML.IsShown(LootMasterML) then
-                LootMasterML.Hide(LootMasterML)
-            else
-                LootMasterML.Show(LootMasterML)
-            end
+        if not LootMasterML then return self:Print("Включите модуль EPGP_Lootmaster_ML.") end
+        if (command=='toggle' or command=='toggel') and LootMasterML:IsShown() then
+            LootMasterML:Hide()
+        elseif not LootMasterML.lootTable or not next(LootMasterML.lootTable) then
+            self:Print("Нет предметов для распределения.")
+        else
+            LootMasterML:GetFrame()
+            LootMasterML:Show()
         end
 
     elseif command=='emulate' then
@@ -282,28 +296,16 @@ function LootMaster:SlashHandler( input )
         local added = false
         if not loot then
             local lootID = ml.AddLoot(ml, lootLink, true);
-            loot = ml.GetLoot(ml, lootID);
+            loot = ml.GetLoot(ml, lootID)
+            if not loot then return self:Print("Предмет пока не загружен. Повторите команду.") end
             loot.announced = false;
             loot.manual = true;
             added = true;
         end
         if not loot then return self:Print('Невозможно зарегестрировать лут.') end;
 
-        local num = GetNumRaidMembers()
-        local name = nil;
-        if num>0 then
-            -- we're in raid
-            for i=1, num do
-                name = GetRaidRosterInfo(i)
-                ml.AddCandidate(ml, loot.id, name)
-            end
-        else
-            num = GetNumPartyMembers()
-            for i=1, num do
-                name = UnitName('party'..i)
-                ml.AddCandidate(ml, loot.id, name)
-            end
-            ml.AddCandidate(ml, loot.id, UnitName('player'))
+        for _, name in ipairs(self:GroupNames()) do
+            ml:AddCandidate(loot.id, name)
         end
 
         if command=='announce' then
@@ -359,6 +361,7 @@ function LootMaster:SlashHandler( input )
         local itemName, item, _, _, _, _, _, _, _, _ = GetItemInfo("item:868:0:0:0:0:0:0:0")
         if item then
             local itemID = ml.AddLoot( ml, item, true, 1 )
+            if not itemID then return self:Print("Предмет пока не загружен. Повторите команду.") end
             ml.lootTable[itemID].announced = false;
             ml.AddCandidate( ml, itemID, UnitName('player') )
             if UnitName('party1') then ml.AddCandidate( ml, itemID, UnitName('party1') ) end
@@ -462,13 +465,24 @@ function LootMaster:GetGearByINVTYPE( INVTYPE, unit )
 end
 
 -- Try to extract BoP, BoE or BoU status for item
+function LootMaster:HasItemDetails(item)
+    if not item then return false end
+    if not C_Item or not C_Item.IsItemInfoLoaded then return true end
+    local id = tonumber(item) or type(item) == "string" and tonumber(item:match("item:(%d+)"))
+    if not id or id < 1 then return false end
+    if C_Item.IsItemInfoLoaded(id) then return true end
+    if C_Item.RequestServerCache then C_Item.RequestServerCache(id) end
+    return false
+end
+
 function LootMaster:GetItemBinding(item)
-	if not item then return end
+	if not self:HasItemDetails(item) then return end
 	if not self.bindingtooltip then
 		self.bindingtooltip = CreateFrame("GameTooltip", "LootMasterBindingTooltip", UIParent, "GameTooltipTemplate")
 	end
 	local tip = self.bindingtooltip
 	tip:SetOwner(UIParent, "ANCHOR_NONE")
+	tip:ClearLines()
 	tip:SetHyperlink(item)
   local numLines = LootMasterBindingTooltip:NumLines()
   if numLines>4 then numLines=4 end
@@ -518,6 +532,9 @@ for u, l in pairs(classLocalizeTable) do
     classBitTable[u] = 2^classCount
     classCount = classCount + 1
 end
+classLocalizeTable.MONK = 'Monk'
+classUnlocalizeTable.Monk = 'MONK'
+classBitTable.MONK = 2^classCount
 
 -- Data below has been provided by Maddeathelf and has been modified afterwards
 -- Thanks for the data and code!
@@ -550,6 +567,14 @@ local autopassTable = {
 local subTypeLocalized = {}
 for l, _ in pairs(autopassTable) do subTypeLocalized[l]=l end;
 
+local monkRestrictedSubTypes = {
+    [2] = {
+        [1] = 'Two-Handed Axes', [2] = 'Bows', [3] = 'Guns', [5] = 'Two-Handed Maces',
+        [8] = 'Two-Handed Swords', [15] = 'Daggers', [16] = 'Thrown', [18] = 'Crossbows', [19] = 'Wands'
+    },
+    [4] = { [3] = 'Mail', [4] = 'Plate' }
+}
+
 -- Try to get a list of classes that can autopass the item
 -- Returns an associative array if the item can be autopassed by certain classes or nil
 -- if no info has been found.
@@ -558,48 +583,49 @@ for l, _ in pairs(autopassTable) do subTypeLocalized[l]=l end;
 --   ['Druid'] = true   -- Druids should autopass
 -- }
 function LootMaster:GetItemAutoPassClasses(item)
-    if not item then return end
+    if not self:HasItemDetails(item) then return end
     if not self.bindingtooltip then
       self.bindingtooltip = CreateFrame("GameTooltip", "LootMasterBindingTooltip", UIParent, "GameTooltipTemplate")
     end
     local tip = self.bindingtooltip
     tip:SetOwner(UIParent, "ANCHOR_NONE")
+    tip:ClearLines()
     tip:SetHyperlink(item)
 
     -- lets see if we can find a 'Classes: Mage, Druid' string on the itemtooltip
     -- just scan all the lines.
-    for i = 1, LootMasterBindingTooltip:NumLines(),1 do
+    local numLines = tip:NumLines()
+    local classPattern = ITEM_CLASSES_ALLOWED and ITEM_CLASSES_ALLOWED:gsub("%s*%%s", "%%s*(.*)")
+    if not classPattern or not numLines or numLines == 0 then
+        tip:Hide()
+        return nil
+    end
+    for i = 1, numLines do
       local linetext = _G["LootMasterBindingTooltipTextLeft" .. i]
-      local text = linetext:GetText()
-      local localizedClasses = gsub( text or '', ', ', ',' )
-      localizedClasses = localizedClasses:match( gsub(ITEM_CLASSES_ALLOWED,"%%s","(.*)") )
+      local text = linetext and linetext:GetText()
+      if not text then
+          tip:Hide()
+          return nil
+      end
+      text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+      local localizedClasses = text:match("^%s*" .. classPattern .. "$")
 
       if localizedClasses then
           -- Yep, this item is available for certain classes only
           tip:Hide()
 
-          local autopassClasses = {
-              ['MAGE']            = true,
-              ['WARRIOR']         = true,
-              ['DEATHKNIGHT']     = true,
-              ['WARLOCK']         = true,
-              ['DRUID']           = true,
-              ['SHAMAN']          = true,
-              ['ROGUE']           = true,
-              ['PRIEST']          = true,
-              ['PALADIN']         = true,
-              ['HUNTER']          = true
-          }
+          if localizedClasses == '' then return nil end
+          local autopassClasses = {}
+          for class in pairs(classBitTable) do
+              autopassClasses[class] = true
+          end
 
           localizedClasses = {strsplit(',',localizedClasses)}
           for i, localizedClass in ipairs(localizedClasses) do
-              local class = self:UnlocalizeClass(localizedClass)
+              local class = self:UnlocalizeClass(localizedClass:match("^%s*(.-)%s*$"))
 
               -- Give an error when we're unable to unlocalize the classname.
-              if not class then
-                  self:Print(format('Unable to unlocalize %s', localizedClass))
-                  return nil;
-              end
+              if not class then return nil end
 
               -- Found the unlocalized class, remove it from the autopass list.
               autopassClasses[class] = nil
@@ -615,14 +641,21 @@ function LootMaster:GetItemAutoPassClasses(item)
     local itemName, _, _, _, _, _, itemSubType, _, _, _ = GetItemInfo(item)
     if itemName and itemSubType then
         local autopassClassArray = autopassTable[ subTypeLocalized[itemSubType] ]
+        local autoPassResult = {}
         if autopassClassArray then
-            -- There are some classes that cannot use this subtype, make the array
-            local autoPassResult = {}
             for _, class in ipairs(autopassClassArray) do
-                autoPassResult[class] = true;
+                autoPassResult[class] = true
             end
-            return autoPassResult;
         end
+        if GetItemInfoInstant then
+            local expectedID = type(item) == 'string' and tonumber(item:match('item:(%d+)')) or tonumber(item)
+            local itemID, _, _, slot, _, classID, subClassID = GetItemInfoInstant(expectedID or item)
+            local restricted = monkRestrictedSubTypes[classID]
+            if itemID and (not expectedID or itemID == expectedID) and slot and slot ~= '' and restricted and restricted[subClassID] then
+                autoPassResult.MONK = true
+            end
+        end
+        if next(autoPassResult) then return autoPassResult end
     end
 
     return nil
@@ -636,8 +669,14 @@ end
 
 -- A simple function to update the class translation tables.
 function LootMaster:UpdateClassLocalizer( localizedClass, classFilename )
+    if not classBitTable[classFilename] or not localizedClass or localizedClass == '' then return end
     classLocalizeTable[classFilename] = localizedClass
     classUnlocalizeTable[localizedClass] = classFilename
+end
+
+for class in pairs(classBitTable) do
+    if LOCALIZED_CLASS_NAMES_MALE then LootMaster:UpdateClassLocalizer(LOCALIZED_CLASS_NAMES_MALE[class], class) end
+    if LOCALIZED_CLASS_NAMES_FEMALE then LootMaster:UpdateClassLocalizer(LOCALIZED_CLASS_NAMES_FEMALE[class], class) end
 end
 
 -- Encode an unlocalized class array, mostly used for communications
@@ -646,13 +685,19 @@ end
 -- }
 -- @returns number;
 function LootMaster:EncodeUnlocalizedClasses( classFilenameArray )
-    if not classFilenameArray then return 0 end;
+    if type(classFilenameArray) ~= 'table' then return 0 end
     local bits = 0
-    for class, _ in pairs(classFilenameArray) do
-        if not classBitTable[class] then self:Print(format('Serious error in class bitencoder, class %s not found. Please make sure you have the latest version installed and report if problem persists.', class or 'nil')); return 0 end;
-        bits = bit_bor(bits, classBitTable[class])
+    for class, excluded in pairs(classFilenameArray) do
+        if (excluded == true or excluded == 1) and classBitTable[class] then
+            bits = bit_bor(bits, classBitTable[class])
+        end
     end
-    return bits;
+    return bits
+end
+
+function LootMaster:SplitClassMask( encodedClassArray )
+    local mask = encodedClassArray or 0
+    return bit_band(mask, classBitTable.MONK - 1), bit_band(mask, classBitTable.MONK)
 end
 
 -- Decode an unlocalized class array, mostly used for communications
@@ -660,23 +705,18 @@ end
 -- @returns array = {
 --  ['DRUID'] = true
 -- }
-function LootMaster:DecodeUnlocalizedClasses( encodedClassArray )
-    encodedClassArray = tonumber(encodedClassArray) or 0
-    if encodedClassArray==0 then return nil end;
+function LootMaster:DecodeUnlocalizedClasses( encodedClassArray, extraMask )
+    if type(encodedClassArray) == "string" and not encodedClassArray:match("^%d+$") then return nil end
+    local mask = tonumber(encodedClassArray)
+    if not mask or mask < 0 or mask > 4294967295 or mask % 1 ~= 0 then return nil end
+    if extraMask == classBitTable.MONK or extraMask == tostring(classBitTable.MONK) then
+        mask = bit_bor(mask, classBitTable.MONK)
+    end
     local classes = {}
     for class, bits in pairs(classBitTable) do
-        if bit_band(encodedClassArray, bits) == bits then
-            classes[class] = true;
-            encodedClassArray = encodedClassArray - bits;
-        end
+        if bit_band(mask, bits) == bits then classes[class] = true end
     end
-
-    if encodedClassArray~=0 then
-        self:Print(format('Serious error in class bitdecoder, bits %s not found. Please make sure you have the latest version installed and report if problem persists.', tostring(encodedClassArray)));
-        return nil;
-    end;
-
-    return classes;
+    if next(classes) then return classes end
 end
 
 -- This function tries to localize the itemSubTypes used in GetItemAutoPassClasses()

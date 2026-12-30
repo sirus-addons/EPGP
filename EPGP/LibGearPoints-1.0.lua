@@ -285,11 +285,11 @@ end
 function lib:GetValue(item, noRecent)
   if not item then return end
   local _, itemLink, rarity, level, equipLoc
-  if C_Item then
+  if C_Item and C_Item.GetItemInfoCache then
     _, itemLink, rarity, level, _, _, _, _, equipLoc = C_Item.GetItemInfoCache(item)
-  else
+  end
+  if not itemLink then
     _, itemLink, rarity, level, _, _, _, _, equipLoc = GetItemInfo(item)
-
   end
   if not itemLink then return end
 
@@ -304,7 +304,7 @@ function lib:GetValue(item, noRecent)
   end
 
   -- Is the item above our minimum threshold?
-  if not rarity or rarity < quality_threshold then
+  if not rarity or not level or rarity < quality_threshold then
     return nil, nil, level, rarity, equipLoc
   end
 

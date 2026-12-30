@@ -670,12 +670,13 @@ function LootMaster:ShowVersionCheckFrame()
             
             frame.members = {}
             frame.rows = {}
-            GuildRoster();
+            if not IsInGuild() then return end
+            GuildRoster()
             local num = GetNumGuildMembers();
             for i=1, num do repeat
                 local name, _, _, _, _, _, _, _, online = GetGuildRosterInfo(i);
-                if online then
-                    self:AddVersionCheckMember(name)
+                if online and name then
+                    self:AddVersionCheckMember(Ambiguate(name, "none"))
                 end
             until true end
             sstScroll:SetData( frame.rows )
@@ -694,22 +695,12 @@ function LootMaster:ShowVersionCheckFrame()
             self.versioncheckframe.members = {}
             self.versioncheckframe.rows = {}
             
-            local num = GetNumRaidMembers()
-            if num>0 then
-                -- we're in raid
-                for i=1, num do                    
-                    self:AddVersionCheckMember(GetRaidRosterInfo(i))
-                end
-                sstScroll:SetData( frame.rows )                
-                self:SendCommMessage("EPGPLMVChk", "0_versioncheck", "RAID")
-            else
-                num = GetNumPartyMembers()
-                for i=1, num do                    
-                    self:AddVersionCheckMember(UnitName('party'..i))
-                end
-                self:AddVersionCheckMember(UnitName('player'))
-                sstScroll:SetData( frame.rows )
-                self:SendCommMessage("EPGPLMVChk", "0_versioncheck", "PARTY")
+            for _, name in ipairs(self:GroupNames()) do
+                self:AddVersionCheckMember(name)
+            end
+            sstScroll:SetData(frame.rows)
+            if IsInGroup() then
+                self:SendCommMessage("EPGPLMVChk", "0_versioncheck", IsInRaid() and "RAID" or "PARTY")
             end
         end)
         btnRaid:SetPoint("TOPLEFT",btnGuild,"TOPRIGHT",10,0)

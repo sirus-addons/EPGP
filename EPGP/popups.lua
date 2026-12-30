@@ -38,7 +38,7 @@ StaticPopupDialogs["EPGP_CONFIRM_GP_CREDIT"] = {
   OnAccept = function(self)
                local link = self.itemFrame.link
                local gp = tonumber(self.editBox:GetText())
-               EPGP:IncGPBy(self.name, link, gp)
+               if EPGP:CanIncGPBy(link, gp) then EPGP:IncGPBy(self.name, link, gp) end
              end,
 
   OnAlt = function(self)
@@ -133,7 +133,7 @@ StaticPopupDialogs["EPGP_RESET_EPGP"] = {
              end,
 
   OnUpdate = function(self, elapsed)
-               if GS:IsCurrentState() then
+               if EPGP:CanResetEPGP() then
                  self.button1:Enable()
                else
                  self.button1:Disable()
@@ -150,6 +150,7 @@ StaticPopupDialogs["EPGP_BOSS_DEAD"] = {
   hasEditBox = 1,
   OnAccept = function(self)
                local ep = tonumber(self.editBox:GetText())
+               if not EPGP:IsRaidController() or not EPGP:CanIncEPBy(self.reason, ep) then return end
                EPGP:IncMassEPBy(self.reason, ep)
              end,
 
@@ -161,7 +162,7 @@ StaticPopupDialogs["EPGP_BOSS_DEAD"] = {
 
   OnUpdate = function(self, elapsed)
                local ep = tonumber(self.editBox:GetText())
-               if EPGP:CanIncEPBy(self.reason, ep) then
+               if EPGP:IsRaidController() and EPGP:CanIncEPBy(self.reason, ep) then
                  self.button1:Enable()
                else
                  self.button1:Disable()
@@ -186,6 +187,7 @@ StaticPopupDialogs["EPGP_BOSS_ATTEMPT"] = {
   hasEditBox = 1,
   OnAccept = function(self)
                local ep = tonumber(self.editBox:GetText())
+               if not EPGP:IsRaidController() or not EPGP:CanIncEPBy(self.reason, ep) then return end
                EPGP:IncMassEPBy(self.reason .. " (attempt)", ep)
              end,
 
@@ -197,7 +199,7 @@ StaticPopupDialogs["EPGP_BOSS_ATTEMPT"] = {
 
   OnUpdate = function(self, elapsed)
                local ep = tonumber(self.editBox:GetText())
-               if EPGP:CanIncEPBy(self.reason, ep) then
+               if EPGP:IsRaidController() and EPGP:CanIncEPBy(self.reason, ep) then
                  self.button1:Enable()
                else
                  self.button1:Disable()

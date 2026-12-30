@@ -142,9 +142,14 @@ EPGP = LibStub("AceAddon-3.0"):NewAddon(
   "EPGP", "AceEvent-3.0", "AceConsole-3.0")
 local EPGP = EPGP
 EPGP:SetDefaultModuleState(false)
+function EPGP:HasGuildData()
+  return self.db and IsInGuild() and self.db:GetCurrentProfile() == GetGuildInfo("player")
+end
+
 local modulePrototype = {
-  IsDisabled = function (self, i) return not self:IsEnabled() end,
+  IsDisabled = function (self, i) return not EPGP:HasGuildData() or not self:IsEnabled() end,
   SetEnabled = function (self, i, v)
+                 if not EPGP:HasGuildData() then return end
                  if v then
                    Debug("Enabling module: %s", self:GetName())
                    self:Enable()
@@ -155,7 +160,9 @@ local modulePrototype = {
                  self.db.profile.enabled = v
                end,
   GetDBVar = function (self, i) return self.db.profile[i[#i]] end,
-  SetDBVar = function (self, i, v) self.db.profile[i[#i]] = v end,
+  SetDBVar = function (self, i, v)
+               if EPGP:HasGuildData() then self.db.profile[i[#i]] = v end
+             end,
 }
 EPGP:SetDefaultModulePrototype(modulePrototype)
 
@@ -180,6 +187,14 @@ local ignored = {}
 local db
 local standings = {}
 local selected = {}
+local wasInRaid = IsInRaid()
+
+function EPGP:IsRaidController()
+  if not IsInRaid() then return false end
+  local method, partyID, raidID = GetLootMethod()
+  if method ~= "master" then return UnitIsGroupLeader("player") end
+  return partyID == 0 or (raidID and raidID > 0 and UnitIsUnit("raid"..raidID, "player"))
+end
 selected._count = 0  -- This is safe since _ is not allowed in names
 
 local function DecodeNote(note)
@@ -285,13 +300,13 @@ local function DestroyStandings()
   wipe(standings)
   if not standingsChangedPending then
     standingsChangedPending = true
-    C_Timer:After(0, FireStandingsChanged)
+    C_Timer.After(0, FireStandingsChanged)
   end
 end
 
 local function RefreshStandings(order, showEveryone)
   Debug("Resorting standings")
-  if UnitInRaid("player") then
+  if IsInRaid() then
     -- If we are in raid:
     ---  showEveryone = true: show all in raid (including alts) and
     ---  all leftover mains
@@ -450,6 +465,7 @@ local function ParseGuildNote(callback, name, note)
     ep_data[name] = ep
     gp_data[name] = gp
   else
+    if note and note:find("-", 1, true) then note = Ambiguate(note, "none") end
     local main_ep = DecodeNote(GS:GetNote(note))
     if not main_ep then
       -- This member does not point to a valid main, ignore it.
@@ -553,7 +569,8 @@ function EPGP:GetAlt(name, i)
 end
 
 function EPGP:SelectMember(name)
-  if UnitInRaid("player") then
+  if not name or selected[name] then return false end
+  if IsInRaid() then
     -- Only allow selecting members that are not in raid when in raid.
     if UnitInRaid(name) then
       return false
@@ -566,7 +583,7 @@ function EPGP:SelectMember(name)
 end
 
 function EPGP:DeSelectMember(name)
-  if UnitInRaid("player") then
+  if IsInRaid() then
     -- Only allow deselecting members that are not in raid when in raid.
     if UnitInRaid(name) then
       return false
@@ -582,8 +599,8 @@ function EPGP:DeSelectMember(name)
 end
 
 function EPGP:GetNumMembersInAwardList()
-  if UnitInRaid("player") then
-    return GetNumRaidMembers() + selected._count
+  if IsInRaid() then
+    return GetNumGroupMembers() + selected._count
   else
     if selected._count == 0 then
       return self:GetNumMembers()
@@ -593,7 +610,7 @@ function EPGP:GetNumMembersInAwardList()
   end
 end
 function EPGP:IsMemberInAwardList(name)
-  if UnitInRaid("player") then
+  if IsInRaid() then
     -- If we are in raid the member is in the award list if it is in
     -- the raid or the selected list.
     return UnitInRaid(name) or selected[name]
@@ -608,14 +625,23 @@ function EPGP:IsMemberInAwardList(name)
 end
 
 function EPGP:IsMemberInExtrasList(name)
-  return UnitInRaid("player") and selected[name]
+  return IsInRaid() and selected[name]
 end
 
 function EPGP:IsAnyMemberInExtrasList()
   return selected._count ~= 0
 end
 
+function EPGP:CanReadNotes()
+  return self:HasGuildData() and CanViewOfficerNote() and GS:IsCurrentState()
+end
+
+function EPGP:CanResetEPGP()
+  return self:CanReadNotes() and CanEditOfficerNote()
+end
+
 function EPGP:ResetEPGP()
+  if not self:CanResetEPGP() then return end
   local zero_note = EncodeNote(0, 0)
   for name,_ in pairs(ep_data) do
     GS:SetNote(name, zero_note)
@@ -632,7 +658,7 @@ function EPGP:ResetEPGP()
 end
 
 function EPGP:CanDecayEPGP()
-  if not CanEditOfficerNote() or global_config.decay_p == 0 or not GS:IsCurrentState() then
+  if not self.db or not CanEditOfficerNote() or global_config.decay_p == 0 or not GS:IsCurrentState() then
     return false
   end
   return true
@@ -671,7 +697,7 @@ function EPGP:GetClass(name)
 end
 
 function EPGP:CanIncEPBy(reason, amount)
-  if not CanEditOfficerNote() or not GS:IsCurrentState() then
+  if not self.db or not CanEditOfficerNote() or not GS:IsCurrentState() then
     return false
   end
   if type(reason) ~= "string" or type(amount) ~= "number" or #reason == 0 then
@@ -706,7 +732,7 @@ function EPGP:IncEPBy(name, reason, amount, mass, undo)
 end
 
 function EPGP:CanIncGPBy(reason, amount)
-  if not CanEditOfficerNote() or not GS:IsCurrentState() then
+  if not self.db or not CanEditOfficerNote() or not GS:IsCurrentState() then
     return false
   end
   if type(reason) ~= "string" or type(amount) ~= "number" or #reason == 0 then
@@ -787,6 +813,7 @@ function EPGP:GetMain(name)
 end
 
 function EPGP:IncMassEPBy(reason, amount)
+  if not self:CanIncEPBy(reason, amount) then return false end
   local awarded = {}
   local extras_awarded = {}
   local extras_amount = math.floor(global_config.extras_p * amount / 100)
@@ -824,6 +851,7 @@ function EPGP:IncMassEPBy(reason, amount)
 end
 
 function EPGP:IncMassGPBy(reason, amount)
+  if not self:CanIncGPBy(reason, amount) then return false end
   local awarded = {}
   local extras_awarded = {}
   local extras_amount = 0
@@ -865,6 +893,7 @@ end
 
 
 function EPGP:ReportErrors(outputFunc)
+  if not self:CanReadNotes() then return end
   for name, note in pairs(ignored) do
     outputFunc(L["Invalid officer note [%s] for %s (ignored)"]:format(
                  note, name))
@@ -921,17 +950,18 @@ function EPGP:OnInitialize()
   end
 end
 
-function EPGP:RAID_ROSTER_UPDATE()
-  if UnitInRaid("player") then
+function EPGP:GROUP_ROSTER_UPDATE()
+  local inRaid = IsInRaid()
+  if inRaid then
     -- If we are in a raid, make sure no member of the raid is
     -- selected
     for name,_ in pairs(selected) do
-      if UnitInRaid(name) then
+      if name ~= "_count" and UnitInRaid(name) then
         selected[name] = nil
         selected._count = selected._count - 1
       end
     end
-  else
+  elseif wasInRaid then
     -- If we are not in a raid, this means we just left so remove
     -- everyone from the selected list.
     wipe(selected)
@@ -939,23 +969,38 @@ function EPGP:RAID_ROSTER_UPDATE()
     -- We also need to stop any recurring EP since they should stop
     -- once a raid stops.
     if self:RunningRecurringEP() or self:RunningRecurringGP() then
-      self:StopRecurringEP()
+      self:StopRecurringEP(true)
     end
   end
+  wasInRaid = inRaid
   DestroyStandings()
+end
+
+local function ClearGuild(self)
+  if not self.db then return end
+  if self:RunningRecurringEP() or self:RunningRecurringGP() then self:StopRecurringEP(true) end
+  for _, module in self:IterateModules() do module:Disable() end
+  for _, popup in ipairs({"EPGP_CONFIRM_GP_CREDIT", "EPGP_DECAY_EPGP", "EPGP_RESET_EPGP",
+      "EPGP_BOSS_DEAD", "EPGP_BOSS_ATTEMPT", "EPGP_TRIM_LOG"}) do
+    StaticPopup_Hide(popup)
+  end
+  self.db = nil
+  wipe(selected)
+  selected._count = 0
+  DestroyStandings()
+  self:RefreshOptions()
 end
 
 function EPGP:GUILD_ROSTER_UPDATE()
   if not IsInGuild() then
-    for name, module in EPGP:IterateModules() do
-      module:Disable()
-    end
+    ClearGuild(self)
   else
     local guild = GetGuildInfo("player") or ""
     if #guild == 0 then
       GuildRoster()
     else
       if db:GetCurrentProfile() ~= guild then
+        ClearGuild(self)
         Debug("Setting DB profile to: %s", guild)
         db:SetProfile(guild)
       end
@@ -976,6 +1021,7 @@ function EPGP:GUILD_ROSTER_UPDATE()
         else
           EPGP:CancelRecurringEP()
         end
+        self:RefreshOptions()
       end
     end
   end
@@ -985,11 +1031,13 @@ function EPGP:OnEnable()
   GS.RegisterCallback(self, "GuildInfoChanged", ParseGuildInfo)
   GS.RegisterCallback(self, "GuildNoteChanged", ParseGuildNote)
   GS.RegisterCallback(self, "GuildNoteDeleted", HandleDeletedGuildNote)
+  GS.RegisterCallback(self, "StateChanged", "RefreshOptions")
 
   EPGP.RegisterCallback(self, "BaseGPChanged", DestroyStandings)
 
-  self:RegisterEvent("RAID_ROSTER_UPDATE")
+  self:RegisterEvent("GROUP_ROSTER_UPDATE")
   self:RegisterEvent("GUILD_ROSTER_UPDATE")
+  self:RegisterEvent("PLAYER_GUILD_UPDATE", "GUILD_ROSTER_UPDATE")
 
   GuildRoster()
 end

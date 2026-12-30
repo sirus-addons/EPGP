@@ -223,6 +223,7 @@ function mod:OnEnable()
                                 if not loot then
                                     local lootID = ml:AddLoot(lootLink, true)
                                     loot = ml:GetLoot(lootID)
+                                    if not loot then return LootMaster:Print("Предмет пока не загружен.") end
                                     loot.announced = false
                                     loot.manual = true
                                     added = true
@@ -345,29 +346,15 @@ function mod:OnEnable()
                                     disabled = function(info) return (LootMaster.db.profile.AutoLootThreshold or 0)==0 end,
                                     values = function()
                                         local names = {}
-                                        local name;
-                                        local num = GetNumRaidMembers()
-                                        if num>0 then
-                                            -- we're in raid
-                                            for i=1, num do 
-                                                name = GetRaidRosterInfo(i)
-                                                names[name] = name
-                                            end
+                                        if IsInGroup() then
+                                            for _, name in ipairs(LootMaster:GroupNames()) do names[name] = name end
                                         else
-                                            num = GetNumPartyMembers()
-                                            if num>0 then
-                                                -- we're in party
-                                                for i=1, num do 
-                                                    names[UnitName('party'..i)] = UnitName('party'..i)
-                                                end
-                                                names[UnitName('player')] = UnitName('player')
-                                            else
-                                                -- Just show everyone in guild.
-                                                local num = GetNumGuildMembers(true);
-                                                for i=1, num do repeat
-                                                    name = GetGuildRosterInfo(i)
+                                            for i=1,GetNumGuildMembers() do
+                                                local name = GetGuildRosterInfo(i)
+                                                if name then
+                                                    name = Ambiguate(name, "none")
                                                     names[name] = name
-                                                until true end     
+                                                end
                                             end
                                         end
                                         return names;

@@ -722,13 +722,24 @@ function LootMasterML:CandidateDropDownInitialize( frame, level, menuList )
             info.notCheckable = 1;
 
             if not loot.manual then
+                local candidate = LootMasterML.CandidateDropDown.selectedCandidate
+                local epoch = loot.epoch
+                local function AwardAction(method, amount)
+                    return function()
+                        if LootMasterML:GetLoot(loot.id) ~= loot or loot.epoch ~= epoch
+                            or LootMasterML.CandidateDropDown.selectedCandidate ~= candidate then
+                            return LootMasterML:Print("Откройте меню получателя заново.")
+                        end
+                        LootMasterML:GiveLootToCandidate(loot.id, candidate, method, amount)
+                    end
+                end
 
                 info.isTitle = false;
                 info.disabled = not CanEditOfficerNote();
                 info.text = format( 'Отдать лут и прибавить %s GP', loot.gpvalue_manual or 0 );
                 info.tooltipTitle = info.text;
                 info.tooltipText = format('Пробует отправить лут кандидату и добавить кандидату %s GP', loot.gpvalue_manual or 0);
-                info.func = function() LootMasterML.GiveLootToCandidate(LootMasterML, LootMasterML.CandidateDropDown.selectedLink, LootMasterML.CandidateDropDown.selectedCandidate, LootMaster.LOOTTYPE.GP, loot.gpvalue_manual or 0) end;
+                info.func = AwardAction(LootMaster.LOOTTYPE.GP, loot.gpvalue_manual or 0)
                 UIDropDownMenu_AddButton(info,UIDROPDOWNMENU_MENU_LEVEL);
 
                 if loot.gpvalue2 and loot.gpvalue2~=0 then
@@ -737,7 +748,7 @@ function LootMasterML:CandidateDropDownInitialize( frame, level, menuList )
                     info.text = format( 'Отдать лут и добавить %s GP (100%%)', loot.gpvalue2 or 0 );
                     info.tooltipTitle = info.text;
                     info.tooltipText = format('Пробует отправить лут кандидату и добавить кандидату %s GP', loot.gpvalue2 or 0);
-                    info.func = function() LootMasterML.GiveLootToCandidate(LootMasterML, LootMasterML.CandidateDropDown.selectedLink, LootMasterML.CandidateDropDown.selectedCandidate, LootMaster.LOOTTYPE.GP, loot.gpvalue2 or 0) end;
+                    info.func = AwardAction(LootMaster.LOOTTYPE.GP, loot.gpvalue2 or 0)
                     UIDropDownMenu_AddButton(info,UIDROPDOWNMENU_MENU_LEVEL);
                 end
 
@@ -760,7 +771,7 @@ function LootMasterML:CandidateDropDownInitialize( frame, level, menuList )
                       info.text = format( 'Отдать лут и добавить %s GP за %s (%s)', gp, btn.text, vs );
                       info.tooltipTitle = info.text;
                       info.tooltipText = format('Пробует отправить лут кандидату и добавить кандидату %s GP за %s', gp, btn.text);
-                      info.func = function() LootMasterML.GiveLootToCandidate(LootMasterML, LootMasterML.CandidateDropDown.selectedLink, LootMasterML.CandidateDropDown.selectedCandidate, LootMaster.LOOTTYPE.GP, gp) end;
+                      info.func = AwardAction(LootMaster.LOOTTYPE.GP, gp)
                       UIDropDownMenu_AddButton(info,UIDROPDOWNMENU_MENU_LEVEL);
                     end
                 end
@@ -770,7 +781,7 @@ function LootMasterML:CandidateDropDownInitialize( frame, level, menuList )
                 info.text = 'Отдать лут бесплатно';
                 info.tooltipTitle = 'Отдать лут бесплатно';
                 info.tooltipText = "Пробует отослать лут кандидату и не начислять ему GP.";
-                info.func = function() LootMasterML.GiveLootToCandidate(LootMasterML, LootMasterML.CandidateDropDown.selectedLink, LootMasterML.CandidateDropDown.selectedCandidate, LootMaster.LOOTTYPE.GP, 0 ) end;
+                info.func = AwardAction(LootMaster.LOOTTYPE.GP, 0)
                 UIDropDownMenu_AddButton(info,UIDROPDOWNMENU_MENU_LEVEL);
 
                 info.isTitle = false;
@@ -778,7 +789,7 @@ function LootMasterML:CandidateDropDownInitialize( frame, level, menuList )
                 info.text = 'Отдать лут на распыление';
                 info.tooltipTitle = 'Отдать лут на распыление';
                 info.tooltipText = 'Отдает лут кандидату на распыление.';
-                info.func = function() LootMasterML.GiveLootToCandidate(LootMasterML, LootMasterML.CandidateDropDown.selectedLink, LootMasterML.CandidateDropDown.selectedCandidate, LootMaster.LOOTTYPE.DISENCHANT ) end;
+                info.func = AwardAction(LootMaster.LOOTTYPE.DISENCHANT)
                 UIDropDownMenu_AddButton(info,UIDROPDOWNMENU_MENU_LEVEL);
 
                 info.isTitle = false;
@@ -786,7 +797,7 @@ function LootMasterML:CandidateDropDownInitialize( frame, level, menuList )
                 info.text = 'Отдать лут для банка';
                 info.tooltipTitle = 'Отдать лут для банка';
                 info.tooltipText = 'Отправляет лут кандидату для збережения в банке.';
-                info.func = function() LootMasterML.GiveLootToCandidate(LootMasterML, LootMasterML.CandidateDropDown.selectedLink, LootMasterML.CandidateDropDown.selectedCandidate, LootMaster.LOOTTYPE.BANK ) end;
+                info.func = AwardAction(LootMaster.LOOTTYPE.BANK)
                 UIDropDownMenu_AddButton(info,UIDROPDOWNMENU_MENU_LEVEL);
 
             else
@@ -1465,12 +1476,13 @@ function LootMasterML:ShowRaidInfoLookup()
 
             frame.members = {}
             frame.rows = {}
+            if not IsInGuild() then return end
             GuildRoster()
             local num = GetNumGuildMembers()
             for i=1, num do repeat
                 local name, _, _, _, _, _, _, _, online = GetGuildRosterInfo(i)
-                if online then
-                    self:AddRaidInfoLookupMember(name)
+                if online and name then
+                    self:AddRaidInfoLookupMember(Ambiguate(name, "none"))
                 end
             until true end
             sstScroll:SetData( frame.rows )
@@ -1497,27 +1509,12 @@ function LootMasterML:ShowRaidInfoLookup()
 
             frame.localInstanceID = GetLocalInstanceID(frame.lookup)
 
-            local num = GetNumRaidMembers()
-            if num>0 then
-                -- we're in raid
-                for i=1, num do
-                    self:AddRaidInfoLookupMember(GetRaidRosterInfo(i))
-                end
-                sstScroll:SetData( frame.rows )
-                self:SendCommand('GETRAIDINFO', frame.lookup, 'RAID')
-            else
-                num = GetNumPartyMembers()
-                for i=1, num do
-                    self:AddRaidInfoLookupMember(UnitName('party'..i))
-                end
-                self:AddRaidInfoLookupMember(UnitName('player'))
-                sstScroll:SetData( frame.rows )
-                if num > 0 then
-                  self:SendCommand('GETRAIDINFO', frame.lookup, 'PARTY')
-                else
-                  self:SendCommand('GETRAIDINFO', frame.lookup, UnitName('player'))
-                end
+            for _, name in ipairs(LootMaster:GroupNames()) do
+                self:AddRaidInfoLookupMember(name)
             end
+            sstScroll:SetData(frame.rows)
+            local target = IsInRaid() and "RAID" or IsInGroup() and "PARTY" or UnitName("player")
+            self:SendCommand("GETRAIDINFO", frame.lookup, target)
 
             sstScroll:SortData();
         end)

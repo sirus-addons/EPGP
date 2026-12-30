@@ -74,6 +74,8 @@ local SetState
 local state = "STALE_WAITING_FOR_ROSTER_UPDATE"
 local initialized
 local index
+local nextRequest, remoteTimeout = 0, 0
+local activeGuild, partial
 -- name -> {note=, seen=, class=}
 local cache = {}
 -- pending notes to write out
@@ -122,7 +124,7 @@ function lib:GetGuildInfo()
 end
 
 function lib:IsCurrentState()
-  return state == "CURRENT"
+  return state == "CURRENT" and IsInGuild() and activeGuild ~= nil and activeGuild == GetGuildInfo("player")
 end
 
 -- This is kept for historical reasons. See:
@@ -139,14 +141,16 @@ end
 --
 -- Event handlers
 --
+RegisterAddonMessagePrefix("EPGP")
 frame:RegisterEvent("PLAYER_GUILD_UPDATE")
 frame:RegisterEvent("GUILD_ROSTER_UPDATE")
 frame:RegisterEvent("CHAT_MSG_ADDON")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 
 function lib:CHAT_MSG_ADDON(prefix, msg, type, sender)
-  if prefix == "EPGP" and sender ~= UnitName("player") then
+  if prefix == "EPGP" and type == "GUILD" and sender and Ambiguate(sender, "none") ~= UnitName("player") then
     if msg == "CHANGES_PENDING" then
+      remoteTimeout = GetTime() + 15
       SetState("REMOTE_FLUSHING")
     elseif msg == "CHANGES_FLUSHED" then
       SetState("STALE_WAITING_FOR_ROSTER_UPDATE")
@@ -155,6 +159,19 @@ function lib:CHAT_MSG_ADDON(prefix, msg, type, sender)
 end
 
 function lib:PLAYER_GUILD_UPDATE()
+  local guild = IsInGuild() and GetGuildInfo("player") or nil
+  if activeGuild and (not IsInGuild() or (guild and guild ~= activeGuild)) then
+    for name in pairs(cache) do
+      cache[name] = nil
+      callbacks:Fire("GuildNoteDeleted", name)
+    end
+    wipe(pending_note)
+    guild_info, index, initialized, partial = "", nil, nil, nil
+    callbacks:Fire("GuildInfoChanged", guild_info)
+    state = "STALE_WAITING_FOR_ROSTER_UPDATE"
+    activeGuild = nil
+  end
+  if guild then activeGuild = guild end
   if IsInGuild() then
     frame:Show()
   else
@@ -169,12 +186,9 @@ end
 
 function lib:GUILD_ROSTER_UPDATE(loc)
   Debug("GUILD_ROSTER_UPDATE(%s)", tostring(loc))
-  if loc then
-    SetState("FLUSHING") -- SetState("STALE_WAITING_FOR_ROSTER_UPDATE")
-  else
-    SetState("STALE")
-    index = nil
-  end
+  if state == "REMOTE_FLUSHING" or state == "FLUSHING" then return end
+  SetState("STALE")
+  index = nil
 end
 
 --
@@ -213,29 +227,48 @@ function SetState(new_state)
   else
     Debug("StateChanged: %s -> %s", state, new_state)
     state = new_state
-    if new_state == FLUSHING then
+    if new_state == "FLUSHING" and IsInGuild() then
       SendAddonMessage("EPGP", "CHANGES_PENDING", "GUILD")
     end
     callbacks:Fire("StateChanged")
   end
 end
 
+local function RequestRoster()
+  if GetTime() >= nextRequest then
+    nextRequest = GetTime() + 2
+    GuildRoster()
+  end
+end
+
 local function Frame_OnUpdate(self, elapsed)
-  if state == "CURRENT" then
+  if state == "CURRENT" or not IsInGuild() then return end
+  local guild = GetGuildInfo("player")
+  if not guild then return end
+  if activeGuild and guild ~= activeGuild then
+    lib:PLAYER_GUILD_UPDATE()
     return
   end
-
+  activeGuild = guild
+  if state == "REMOTE_FLUSHING" then
+    if GetTime() < remoteTimeout then return end
+    SetState("STALE_WAITING_FOR_ROSTER_UPDATE")
+  end
   if state == "STALE_WAITING_FOR_ROSTER_UPDATE" then
-    GuildRoster()
+    RequestRoster()
     return
   end
 
   -- Sometimes GetNumGuildMembers returns 0. In this case return now,
   -- so that we call it again and get a proper value.
-  if GetNumGuildMembers(true) == 0 then return end
-
-  if not index or index >= GetNumGuildMembers(true) then
-    index = 1
+  local count = GetNumGuildMembers()
+  if not count or count == 0 then
+    RequestRoster()
+    return
+  end
+  if not index or index > count then
+    index, partial = 1, false
+    for _, entry in pairs(cache) do entry.seen = nil end
   end
 
   -- Check guild info for changes.
@@ -248,12 +281,13 @@ local function Frame_OnUpdate(self, elapsed)
   end
 
   -- Read up to 100 members at a time.
-  local last_index = math.min(index + 100, GetNumGuildMembers(true))
+  local last_index = math.min(index + 99, count)
   Debug("Processing from %d to %d members", index, last_index)
 
   for i = index, last_index do
     local name, rank, _, _, _, _, _, note, _, _, class = GetGuildRosterInfo(i)
     if name then
+      name = Ambiguate(name, "none")
       local entry = cache[name]
       local pending = pending_note[name]
       if not entry then
@@ -278,13 +312,25 @@ local function Frame_OnUpdate(self, elapsed)
       end
 
       if pending then
-        GuildRosterSetOfficerNote(i, pending)
+        if CanEditOfficerNote() then
+          GuildRosterSetOfficerNote(i, pending)
+        else
+          DEFAULT_CHAT_FRAME:AddMessage("EPGP: "..(ERR_GUILD_PERMISSIONS or "Нет прав для записи офицерской заметки"))
+        end
         pending_note[name] = nil
       end
+    else
+      partial = true
     end
   end
-  index = last_index
-  if index >= GetNumGuildMembers(true) then
+  index = last_index + 1
+  if index > count then
+    index = nil
+    if partial then
+      if state == "STALE" then SetState("STALE_WAITING_FOR_ROSTER_UPDATE") end
+      RequestRoster()
+      return
+    end
     -- We are done, we need to clear the seen marks and delete the
     -- unmarked entries. We also fire events for removed members now.
     for name, t in pairs(cache) do

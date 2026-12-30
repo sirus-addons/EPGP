@@ -2,7 +2,7 @@
 	LootMaster, Master looter stuff
 ]]--
 
-LootMasterML	      = LibStub("AceAddon-3.0"):NewAddon("LootMasterML", "AceConsole-3.0", "AceComm-3.0", "AceEvent-3.0", "AceTimer-3.0")
+LootMasterML	      = LibStub("AceAddon-3.0"):NewAddon("LootMasterML", "AceConsole-3.0", "EPGP-AceComm-3.0", "AceEvent-3.0", "AceTimer-3.0")
 local LootMaster    = LibStub("AceAddon-3.0"):GetAddon("EPGPLootMaster")
 
 local addon         = LootMasterML		-- Local instance of the addon
@@ -50,14 +50,23 @@ function LootMasterML:OnInitialize()
     -- Event Register
       -- Trap event when ML rightclicks master loot
     self:RegisterEvent("OPEN_MASTER_LOOT_LIST")
+    self:RegisterEvent("LOOT_OPENED", "ChangeLootWindow")
+    self:RegisterEvent("LOOT_CLOSED", "ChangeLootWindow")
+    self.lootEpoch = 0
 
     -- Trap even when an items get looted
-    self:RegisterEvent("CHAT_MSG_LOOT");
+    local notify = LibStub("LibLootNotify-1.0", true)
+    if notify and notify.TrackAssignment then
+        self.notify = notify
+        notify.RegisterCallback(self, "LootReceived", "ReceiveLoot")
+        notify.RegisterCallback(self, "LootUnconfirmed", "UnconfirmedLoot")
+    else
+        self:RegisterEvent("CHAT_MSG_LOOT")
+    end
 
     -- Trap some important system messages here
-    self:RegisterEvent("RAID_ROSTER_UPDATE",            "GROUP_UPDATE");
+    self:RegisterEvent("GROUP_ROSTER_UPDATE", "GROUP_UPDATE")
     self:RegisterEvent("PARTY_LOOT_METHOD_CHANGED",     "GROUP_UPDATE");
-    self:RegisterEvent("PARTY_MEMBERS_CHANGED",         "GROUP_UPDATE");
     self:RegisterEvent("PLAYER_ENTERING_WORLD",         "GROUP_UPDATE");
 
     -- Trap events when entering and leaving combat
@@ -86,23 +95,7 @@ function LootMasterML:OnInitialize()
         StaticPopup_Show("EPGPLM_EPGP_NOTINSTALLED")
     end
 
-    -- Change the onClick script of the lootbuttons a little so we can trap alt+clicks
-    -- NOTE: Only tested with normal wow lootframes, not using XLoot etc.
-    for slot=1, LOOTFRAME_NUMBUTTONS do
-        local btn = getglobal("LootButton"..slot);
-        if btn and not btn.oldClickEventEPGPLM then
-            btn.oldClickEventEPGPLM = btn:GetScript("OnClick");
-            btn:SetScript("OnClick", function(btnObj, ...)
-                if not IsAltKeyDown() then
-                    return btnObj.oldClickEventEPGPLM(btnObj, ...)
-                end
-                return LootButton_OnClick(btnObj, ...);
-            end);
-        end
-    end
-
-    -- Just to be sure, enable the tracking.
-    self:EnableTracking()
+    self.trackingEnabled = false
 end
 
 function LootMasterML:OnEnable()
@@ -114,16 +107,27 @@ function LootMasterML:OnEnable()
     end
 end
 
-function LootMasterML:DisableEPGPLootPopup()
-    local loot = EPGP and EPGP.GetModule and EPGP:GetModule("loot", true)
-    if loot and loot:IsEnabled() then
-        loot:Disable()
+local function MasterLooter()
+    if not IsInGroup() then return end
+    local method, partyID, raidID = GetLootMethod()
+    if method ~= "master" then return end
+    if partyID == 0 then return UnitName("player") end
+    if raidID and raidID > 0 then
+        local name = GetRaidRosterInfo(raidID)
+        if name then return Ambiguate(name, "none") end
+    elseif partyID and partyID > 0 then
+        local name, realm = UnitName("party"..partyID)
+        if name and realm and realm ~= "" then name = name.."-"..realm end
+        if name then return Ambiguate(name, "none") end
     end
 end
 
+function LootMasterML:ChangeLootWindow()
+    self.lootEpoch = self.lootEpoch + 1
+end
+
 function LootMasterML:EnableTracking()
-    self.trackingEnabled = true;
-    self:DisableEPGPLootPopup()
+    self.trackingEnabled = true
 end
 
 function LootMasterML:DisableTracking()
@@ -131,13 +135,18 @@ function LootMasterML:DisableTracking()
 end
 
 function LootMasterML:TrackingEnabled()
-    return self.trackingEnabled;
+    return self.trackingEnabled and MasterLooter() == UnitName("player")
 end
 
 function LootMasterML:PostEnable()
     -- Inbound Chat Hooking
     ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER",		LootMasterML.ChatFrameFilter)
-	ChatFrame_AddMessageEventFilter("CHAT_MSG_RAID",    	LootMasterML.ChatFrameFilter)
+    for _, event in ipairs({"CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER", "CHAT_MSG_RAID",
+            "CHAT_MSG_RAID_LEADER", "CHAT_MSG_INSTANCE_CHAT", "CHAT_MSG_INSTANCE_CHAT_LEADER"}) do
+        ChatFrame_AddMessageEventFilter(event, LootMasterML.ChatFrameFilter)
+    end
+    self:GROUP_UPDATE()
+    if IsInGuild() then self:CacheGuildInfo() end
 end
 
 function LootMasterML:HandleEPGPCommand(command, message, sender, event)
@@ -199,7 +208,7 @@ local numCommandPatterns = #commandPatterns
 
 local function HasDistributableLoot(self)
     for _, loot in pairs(self.lootTable) do
-        if loot.mayDistribute then
+        if loot.mayDistribute and (loot.manual or self:TrackingEnabled()) then
             return true
         end
     end
@@ -209,7 +218,7 @@ end
 function LootMasterML:ChatFrameFilter(...)
 
     local event = select(1, ...)
-    local sender = select(3, ...)
+    local sender = Ambiguate(select(3, ...), "none")
     local msg = select(2, ...)
     local msgID = select(12, ...)
 
@@ -345,14 +354,14 @@ function LootMasterML:SendMonitorMessage(...)
 
     local msgType = tostring(select(1, ...))
 
-    local num = GetNumRaidMembers()
-    if num>0 then
+    if IsInRaid() then
         -- we're in raid
         if LootMaster.db.profile.monitorSendAssistantOnly and msgType=='ADDLOOT' then
           -- Only send to promoted players in raid, use whispers.
-          for raidIndex=1, MAX_RAID_MEMBERS do
+          for raidIndex=1, GetNumGroupMembers() do
             local rName, rRank, _, _, _, _, _, rOnline, _, _, rIsML = GetRaidRosterInfo(raidIndex)
-            if (rName and rOnline) and (rRank>0 or rIsML) and rName~=UnitName('player') then
+            if rName then rName = Ambiguate(rName, "none") end
+            if rName and rOnline and ((rRank or 0)>0 or rIsML) and rName~=UnitName("player") then
               -- Player is online and not self and rank is assistant (1) or leader (2) or masterlooter
               self:Debug('SendMonitorMessage('..rName..'): ' .. out, true)
               self:SendCommMessage("EPGPLootMasterML", format("MONITOR:%s", out), "WHISPER", rName, prio)
@@ -364,8 +373,7 @@ function LootMasterML:SendMonitorMessage(...)
           self:Debug('SendMonitorMessage(RAID): ' .. out, true)
         end
     else
-        num = GetNumPartyMembers()
-        if num>0 then
+        if IsInGroup() then
             --we're in party
             self:SendCommMessage("EPGPLootMasterML", format("MONITOR:%s", out), "PARTY", nil, prio)
             self:Debug('SendMonitorMessage(PARTY): ' .. out, true)
@@ -479,7 +487,7 @@ function LootMasterML:CommandReceived(prefix, message, distribution, sender)
 
         if monCmd == 'ADDLOOT' then
 
-            local itemLink, itemName, itemID, gpvalue, ilevel, itemBind, itemRarity, itemTexture, itemEquipLoc, gpvalue2, quantity, classAutoPassList, hideResponses, numButtons, buttons = unpack(monArgs)
+            local itemLink, itemName, itemID, gpvalue, ilevel, itemBind, itemRarity, itemTexture, itemEquipLoc, gpvalue2, quantity, classAutoPassList, hideResponses, numButtons, buttons, extraMask = unpack(monArgs)
 
             if not self.lootTable then self.lootTable={} end;
 
@@ -500,7 +508,7 @@ function LootMasterML:CommandReceived(prefix, message, distribution, sender)
             end
 
             -- Unserialize the class string.
-            classAutoPassList = tonumber(classAutoPassList) or 0;
+            local classes = LootMaster:DecodeUnlocalizedClasses(classAutoPassList, extraMask)
 
             -- Parse the buttons sent by the master looter
             numButtons = tonumber(numButtons or 0)
@@ -556,8 +564,8 @@ function LootMasterML:CommandReceived(prefix, message, distribution, sender)
                 ['binding']	                    = itemBind,
                 ['quality']                     = itemRarity,
                 ['quantity']                    = tonumber(quantity) or 1,
-                ['classes']                     = LootMaster:DecodeUnlocalizedClasses(classAutoPassList),
-                ['classesEncoded']              = classAutoPassList,
+                ['classes']                     = classes,
+                ['classesEncoded']              = LootMaster:EncodeUnlocalizedClasses(classes),
 
                 ['texture']                     = itemTexture or '',
 
@@ -731,18 +739,19 @@ function LootMasterML:AskCandidateIfNeeded( link, candidate )
 
 	if candidate == 'RAID' or candidate == 'PARTY' then
 
-        SendChatMessage( format('%sпожалуйста шепни мне !epgp need/greed/pass %s  (или спользуйте всплывающее окно если установлен EPGPLootmaster)', MsgPrefix or '', loot.link or ''), candidate );
+        local channel = IsInGroup(LE_PARTY_CATEGORY_INSTANCE) and "INSTANCE_CHAT" or candidate
+        SendChatMessage(format("%sОтветьте в окне или лично !epgp need/greed/pass %s", MsgPrefix or "", loot.link or ""), channel)
 
         -- Sending to raid channel? Update all candidate statuses.
         for c, index in pairs(loot.candidates) do
-            if (UnitInRaid(c) or (UnitInParty(c) and GetNumPartyMembers()>0)) then
+            if UnitInRaid(c) or (IsInGroup() and UnitInParty(c)) then
                 self:SetCandidateResponse( loot.id, c, LootMaster.RESPONSE.INIT, true );
             end
         end
 
     elseif candidate ~= UnitName('player') then
 
-        SendChatMessage( format('%sпожалуйста шепни мне !epgp need/greed/pass %s  (или спользуйте всплывающее окно если установлен EPGPLootmaster)', MsgPrefix or '', loot.link or ''), 'WHISPER', nil, candidate );
+        SendChatMessage(format("%sОтветьте в окне или лично !epgp need/greed/pass %s", MsgPrefix or "", loot.link or ""), "WHISPER", nil, candidate)
         self:SetCandidateResponse( loot.id, candidate, LootMaster.RESPONSE.INIT );
 
     end
@@ -763,7 +772,8 @@ function LootMasterML:AskCandidateIfNeeded( link, candidate )
         notesAllowed = 1
     end
 
-    self:SendCommand( "DO_YOU_WANT", format('%s^%s^%s^%s^%s^%s^%s^%s^%s^%s^%s^%s^%s^%d^%s',
+    local classMask, extraMask = LootMaster:SplitClassMask(loot.classesEncoded)
+    self:SendCommand( "DO_YOU_WANT", format('%s^%s^%s^%s^%s^%s^%s^%s^%s^%s^%s^%s^%s^%d^%s^%d',
                                             loot.id or '',
                                             loot.gpvalue or -1,
                                             loot.ilevel or -1,
@@ -776,9 +786,10 @@ function LootMasterML:AskCandidateIfNeeded( link, candidate )
                                             loot.texture or '',
                                             gpGreed or -1,
                                             notesAllowed,
-                                            loot.classesEncoded or 0,
+                                            classMask,
                                             loot.numButtons or 0,
-                                            loot.buttonString or ''
+                                            loot.buttonString or '',
+                                            extraMask
                                             ), candidate )
 
 	-- Update the ui
@@ -805,6 +816,7 @@ function LootMasterML:AddLoot( link, mayDistribute, quantity )
   --itemName = itemName:gsub(':', ',')
 
 	if self.lootTable[itemID] then return itemID end
+	if mayDistribute and not LootMaster:HasItemDetails(itemLink) then return end
 
   local db = LootMaster.db.profile
 
@@ -915,7 +927,8 @@ function LootMasterML:AddLoot( link, mayDistribute, quantity )
   -- Are we lootmaster for this loot? Lets send out a monitor message about the added loot
   if loot.mayDistribute and self:MonitorMessageRequired(itemID) then
       local hideResponsesInt = hideResponses and 1 or 0
-      self:SendMonitorMessage('ADDLOOT', itemLink, itemName, itemID, gpvalue or 0, ilevel or 0, itemBind or '', itemRarity or 0, itemTexture or '', itemEquipLoc or '', gpvalue2 or '', quantity or 1, itemClassesEncoded, hideResponsesInt, loot.numButtons or 0, buttonString or '', "PRIORITY_HIGH" )
+      local classMask, extraMask = LootMaster:SplitClassMask(itemClassesEncoded)
+      self:SendMonitorMessage('ADDLOOT', itemLink, itemName, itemID, gpvalue or 0, ilevel or 0, itemBind or '', itemRarity or 0, itemTexture or '', itemEquipLoc or '', gpvalue2 or '', quantity or 1, classMask, hideResponsesInt, loot.numButtons or 0, buttonString or '', extraMask, "PRIORITY_HIGH" )
   end
 
 	return itemID
@@ -930,17 +943,17 @@ function LootMasterML:AnnounceLoot( loot )
     loot.announced = true;
 
     -- Also send a text message and an addon message to the raid/party chat.
-    if UnitInRaid('player') then
+    if IsInRaid() then
         -- we're in raid with master looter
         self:AskCandidateIfNeeded( loot.id, 'RAID' )
-    elseif UnitInParty('player') and GetNumPartyMembers()>0 then
+    elseif IsInGroup() then
         --we're in party with master looter
         self:AskCandidateIfNeeded( loot.id, 'PARTY' )
     end
 
     -- Traverse the candidate list, see if there is anyone eligible for the loot, but not grouped anymore...
     for candidate, index in pairs(loot.candidates) do
-        if not UnitInRaid(candidate) and not (UnitInParty(candidate) and GetNumPartyMembers()>0) and tonumber(self:GetCandidateData( loot.id, candidate, 'response')) == LootMaster.RESPONSE.NOTANNOUNCED then
+        if not UnitInRaid(candidate) and not (IsInGroup() and UnitInParty(candidate)) and tonumber(self:GetCandidateData( loot.id, candidate, 'response')) == LootMaster.RESPONSE.NOTANNOUNCED then
             self:AskCandidateIfNeeded( loot.id, candidate )
         end
     end
@@ -1485,67 +1498,80 @@ end
 --[[
 	Tries to give the loot to the given candidate
 ]]
-function LootMasterML:GiveLootToCandidate( link, candidate, lootType, gp )
+local function ItemKey(link)
+    local key = link and link:match("item:[^|]+")
+    return key and key:gsub("^(item:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:)[^:]*", "%1")
+end
 
-	local candidateID = nil;
-	local slotID = nil;
-	local loot = self:GetLoot(link)
-
-    if not loot or not loot.id then
-        return self:Print( format("Немогу отправить %s игроку %s, лут не найден в кеше", tostring(link), tostring(candidate) ) )
+local function LootSource(slot)
+    if GetLootSourceInfo then
+        local sources = {GetLootSourceInfo(slot)}
+        if #sources > 0 then return table.concat(sources, ":") end
     end
+end
 
-	-- Look for the candidateID
-	for cID = 1, 40 do
-		local cName = GetMasterLootCandidate(cID)
-		if cName and cName==candidate then
-			candidateID = cID;
-			break
-		end;
-	end;
-
-	-- Look for the lootslotID
-	for sID = 1, GetNumLootItems() do
-		local _, sName = GetLootSlotInfo(sID);
-		if sName and sName==loot.name then
-			slotID = sID;
-			break
-		end;
-	end;
-
-	if not slotID then
-		return self:Print( format("Немогу отправить %s игроку %s, Лут не найден (Уже отдан или окнолута закрыто?) ", tostring(loot.link), tostring(candidate) ) )
-	end
-	if not candidateID then
-		return self:Print( format("Немогу отправить %s игроку %s, кандидат не найден (вышел с игры, вышел из группы?)", tostring(loot.link), tostring(candidate) ) )
-	end
-
-    -- [[ lootType == self.LOOTTYPE.BANK, self.LOOTTYPE.DISENCHANT, self.LOOTTYPE.GP ]]--
-    -- [[ gp = amount of gp awarded to this item ]] --
-
-    if lootType ~= LootMaster.LOOTTYPE.GP then
-        gp = 0;
+local function FindCandidate(slot, candidate)
+    for i = 1, MAX_RAID_MEMBERS do
+        local name = GetMasterLootCandidate(slot, i)
+        if name and Ambiguate(name, "none") == candidate then return i end
     end
+end
 
-    self:SetCandidateData( loot.id, candidate, 'lootType', lootType or 0 );
-    self:SetCandidateData( loot.id, candidate, 'lootGP', tonumber(gp) or 0 );
-
-	GiveMasterLoot( slotID, candidateID )
-
+function LootMasterML:GiveLootToCandidate(link, candidate, lootType, gp)
+    local loot = self:GetLoot(link)
+    local requestedKey = type(link) == "string" and ItemKey(link)
+    if not self:TrackingEnabled() or not loot or not loot.mayDistribute or loot.manual
+            or not loot.slots or loot.epoch ~= self.lootEpoch or (requestedKey and requestedKey ~= loot.key) then
+        return self:Print("Откройте предмет в окне добычи заново.")
+    end
+    candidate = candidate and Ambiguate(candidate, "none")
+    if not candidate or not self:IsCandidate(loot.id, candidate) then
+        return self:Print("Получателя нет в списке кандидатов.")
+    end
+    if lootType == LootMaster.LOOTTYPE.GP then
+        gp = tonumber(gp)
+        if not gp or gp ~= mathFloor(gp) then return self:Print("Укажите целую стоимость предмета.") end
+        if gp ~= 0 and (not CanEditOfficerNote() or not IsInGuild() or not GetGuildInfo("player")
+                or not EPGP or not EPGP.GetEPGP or not EPGP:GetEPGP(candidate)) then
+            return self:Print("Нельзя записать GP получателю. Проверьте гильдию и права.")
+        end
+    else
+        gp = 0
+    end
+    if gp < -99999 or gp > 99999 then
+        return self:Print("Стоимость предмета выходит за допустимые пределы.")
+    end
+    local count = GetNumLootItems()
+    for _, slot in ipairs(loot.slots) do
+        local index = slot.index
+        local currentLink = index <= count and GetLootSlotLink(index)
+        if slot.pending and slot.pending.untilTime < GetTime() then slot.pending = nil end
+        if not slot.taken and not slot.pending and currentLink
+                and ItemKey(currentLink) == loot.key and LootSource(index) == slot.source then
+            local _, _, quantity, _, locked = GetLootSlotInfo(index)
+            local id = FindCandidate(index, candidate)
+            if id and quantity == 1 and not locked then
+                slot.pending = {candidate = candidate, method = lootType, gp = gp,
+                    main = EPGP and EPGP.GetMain and EPGP:GetMain(candidate) or candidate,
+                    guild = GetGuildInfo("player"), untilTime = GetTime() + 15}
+                GiveMasterLoot(index, id)
+                if self.notify then self.notify:TrackAssignment(index, candidate, currentLink, slot.pending) end
+                return true
+            end
+        end
+    end
+    self:Print("Предмет или получатель недоступен. Проверьте окно добычи.")
 end
 
 function LootMasterML:OnMasterLooterChange(masterlooter)
-    -- if master looter is nil, return
-    if not masterlooter then return end;
-
-    -- Is there really a new master looter?
-    if self.current_ml and self.current_ml==masterlooter then return end;
-
-    -- cache the new ml
-    self.current_ml = masterlooter;
-
-    -- if player is not the current master looter, then just return.
-    if masterlooter~=UnitName('player') then return end;
+    if self.current_ml == masterlooter then return end
+    self.current_ml = masterlooter
+    self:DisableTracking()
+    self:ChangeLootWindow()
+    if masterlooter ~= UnitName("player") then
+        StaticPopup_Hide("EPGPLOOTMASTER_ASK_TRACKING")
+        return
+    end
 
     -- Show a message here, based on the current settings
     if LootMaster.db.profile.use_epgplootmaster == 'enabled' then
@@ -1562,10 +1588,12 @@ function LootMasterML:OnMasterLooterChange(masterlooter)
 end
 
 function LootMasterML:CacheGuildInfo( event )
-    local num = GetNumGuildMembers(false);
+    wipe(self.guildInfo)
+    local num = GetNumGuildMembers()
     for i=1, num do repeat
         local name, rank, _, _, classLocalized, _, _, _, _, _, classFileName = GetGuildRosterInfo(i)
         if name then
+            name = Ambiguate(name, "none")
             if not self.guildInfo[name] then
                 self.guildInfo[name] = {}
             end
@@ -1628,33 +1656,21 @@ end
 
 --[[ Find out if we're using master looting and find out who it is ]]--
 function LootMasterML:GROUP_UPDATE()
-    local lootmethod, mlPartyID, mlRaidID = GetLootMethod();
-    if lootmethod ~= 'master' then
-        self.current_ml = nil;
-        return
-    end;
-    if mlRaidID then
-        -- we're in raid
-        self:OnMasterLooterChange(GetRaidRosterInfo(mlRaidID))
-    elseif mlPartyID==0 then
-        -- player is ml
-        self:OnMasterLooterChange(UnitName('player'))
-    elseif mlPartyID then
-        -- someone else in party is ml
-        self:OnMasterLooterChange(UnitName('party'..mlPartyID))
-    end
+    self:OnMasterLooterChange(MasterLooter())
 end
 
 local GP_QUEUE_TTL = 120
 
-function LootMasterML:QueueGP( player, link, gp )
-    gp = floor(gp + 0.5)
+function LootMasterML:QueueGP(player, link, gp, main)
+    gp = tonumber(gp)
+    if not gp or not player or not link or not IsInGuild() then return false end
+    gp = mathFloor(gp + 0.5)
     if gp == 0 or gp < -99999 or gp > 99999 then
         self:Print( format("<ОШИБКА> GP %s для %s вне допустимого диапазона", tostring(gp), tostring(player)) )
         return false
     end
     if not self.gpQueue then self.gpQueue = {} end
-    tinsert(self.gpQueue, { tostring(player), tostring(link), gp, GetTime() })
+    tinsert(self.gpQueue, {player, link, gp, GetTime(), GetGuildInfo("player"), main})
     if not self.gpTimer then
         self.gpTimer = self:ScheduleRepeatingTimer("FlushGP", 0.5)
     end
@@ -1665,12 +1681,19 @@ function LootMasterML:FlushGP()
     local q = self.gpQueue
     while q[1] do
         local e = q[1]
-        if GetTime() - e[4] > GP_QUEUE_TTL then
+        if not IsInGuild() or e[5] ~= GetGuildInfo("player") then
+            tremove(q, 1)
+            self:Print("EPGP не записала GP после смены гильдии.")
+        elseif GetTime() - e[4] > GP_QUEUE_TTL then
             tremove(q, 1)
             self:Print( format("<ОШИБКА> GP %d для %s не записан за %d с", e[3], e[1], GP_QUEUE_TTL) )
-        elseif EPGP:CanIncGPBy(e[2], e[3]) then
+        elseif EPGP and EPGP.CanIncGPBy and EPGP:CanIncGPBy(e[2], e[3]) then
             tremove(q, 1)
-            EPGP:IncGPBy(e[1], e[2], e[3])
+            if e[6] and EPGP.GetMain and EPGP:GetMain(e[1]) ~= e[6] then
+                self:Print("Основной персонаж получателя изменился. Проверьте стоимость предмета вручную.")
+            else
+                EPGP:IncGPBy(e[1], e[2], e[3])
+            end
         else
             break
         end
@@ -1685,49 +1708,66 @@ end
      a message about this, so they can update their UI and register the lootdrop
      in a raidtracker for example ]]--
 function LootMasterML:CHAT_MSG_LOOT( event, message )
+    self:ReceiveLoot(event, self:FilterLootMessage(message))
+end
 
-    self:Debug("CHAT_MSG_LOOT");
-
-    local sPlayer, sLink, iCount = self:FilterLootMessage(message)
-
-    self:Debug(format("%s looted %sx%s", sPlayer or 'nil', sLink or 'nil', iCount or 'nil' ));
-
-    if not sPlayer or sPlayer=='' or not sLink or sLink=='' or not iCount or tonumber(iCount)>1 then
-        self:Debug("!player or !link or !iCount or iCount>1");
-        return
-    end;
-
-    -- ok, someone looted something... lets see if we can find it in our cache
-    local loot = self:GetLoot( sLink )
-
-    -- Did we find anything?
-    if not loot or not loot.candidates then return self:Debug('loot not found') end;
-
-    -- Did we own this loot or are we just monitoring it?
-    if not loot.mayDistribute then return self:Debug('only monitor loot, return') end;
-
-    -- We did, now get some info about the loot adressee
-    local lootType = self:GetCandidateData( sLink, sPlayer, 'lootType' ) or LootMaster.LOOTTYPE.UNKNOWN;
-    local lootGP = tonumber(self:GetCandidateData( sLink, sPlayer, 'lootGP' )) or -1;
-
-    if lootType==LootMaster.LOOTTYPE.GP and lootGP~=0 then
-        if CanEditOfficerNote() and EPGP and EPGP.IncGPBy then
-            if self:QueueGP( sPlayer, sLink, lootGP ) then
-                self:SetCandidateData( sLink, sPlayer, 'lootGP', 0 );
-                self:SetCandidateData( sLink, sPlayer, 'lootType', LootMaster.LOOTTYPE.UNKNOWN );
-            end
-        else
-            self:Print( format("<ОШИБКА> Немогу добавить GP в заметках офицеров для %s %s (EPGP не установлен или нет прав?!)", sPlayer or 'unknown player', sLink or 'unknown loot') )
+function LootMasterML:UnconfirmedLoot(event, link, slotID, assignment)
+    local loot = self:GetLoot(link)
+    if not assignment or not loot or not loot.slots or loot.key ~= ItemKey(link) then return end
+    for _, slot in ipairs(loot.slots) do
+        if slot.index == slotID and not slot.taken and slot.pending == assignment then
+            slot.pending, slot.taken = nil, true
+            self:RemoveLoot(link)
+            self:UpdateUI()
+            self:Print("Получатель предмета не подтверждён. GP не начислены.")
+            return
         end
-    end;
+    end
+end
+
+function LootMasterML:ReceiveLoot(event, sPlayer, sLink, iCount, slotID, assignment)
+    if not sPlayer or not sLink or tonumber(iCount) ~= 1 then return end
+    sPlayer = Ambiguate(sPlayer, "none")
+    local loot = self:GetLoot(sLink)
+    if not loot or not loot.candidates or not loot.mayDistribute then return end
+    local lootType, lootGP, main = LootMaster.LOOTTYPE.UNKNOWN, 0
+    if loot.slots then
+        if loot.key ~= ItemKey(sLink) then return end
+        local matched
+        for _, slot in ipairs(loot.slots) do
+            local pending = slot.pending
+            if not slot.taken and (slot.index == slotID or
+                    (not self.notify and not slotID and loot.epoch == self.lootEpoch and pending and pending.candidate == sPlayer)) then
+                matched = slot
+                break
+            end
+        end
+        if not matched then return end
+        local pending = matched.pending
+        if assignment and pending ~= assignment then return end
+        if pending and (not self.notify or pending == assignment) and pending.candidate == sPlayer
+                and pending.guild == GetGuildInfo("player") and pending.untilTime >= GetTime() then
+            lootType, lootGP, main = pending.method, pending.gp, pending.main
+        end
+        matched.pending, matched.taken = nil, true
+    elseif not loot.manual then
+        return
+    end
+    if lootType == LootMaster.LOOTTYPE.GP and lootGP ~= 0 then
+        if CanEditOfficerNote() and EPGP and EPGP.IncGPBy then
+            self:QueueGP(sPlayer, sLink, lootGP, main)
+        else
+            self:Print("Предмет выдан. Для записи GP нужны EPGP и права на офицерские заметки.")
+        end
+    end
 
     local copiesLeft = max((tonumber(loot.quantity) or 1) - 1, 0)
 
     -- now send everyone in raid/party/candidates some info about the drop so they can update their ui
-    if GetNumRaidMembers()>0 then
+    if IsInRaid() then
         self:Debug("send to raid");
         self:SendCommand( 'LOOTED', format('%s^%s^%s^%s^%s', sPlayer, sLink, lootType, lootGP, copiesLeft ), 'RAID' );
-    elseif GetNumPartyMembers()>0 then
+    elseif IsInGroup() then
         self:Debug("send to party");
         self:SendCommand( 'LOOTED', format('%s^%s^%s^%s^%s', sPlayer, sLink, lootType, lootGP, copiesLeft ), 'PARTY' );
     else
@@ -1759,97 +1799,77 @@ end
 ]]
 function LootMasterML:OPEN_MASTER_LOOT_LIST()
 
-    -- Check if EPGPLM needs to track the loot.
-    if not self:TrackingEnabled() then return end;
+    if not self:TrackingEnabled() then return end
+    local selected = LootFrame and LootFrame.selectedSlot
+    local count = GetNumLootItems()
+    if not selected or selected < 1 or selected > count then return end
+    local link = GetLootSlotLink(selected)
+    local key = ItemKey(link)
+    if not key then return end
+    local _, _, quantity, rarity = GetLootSlotInfo(selected)
+    if quantity ~= 1 or not rarity then return end
 
-    self:DisableEPGPLootPopup()
-
-	-- Close the default confirm window
-	StaticPopup_Hide("CONFIRM_LOOT_DISTRIBUTION");
-
-	--[[
-	-- Some values we probably need
-	LootFrame.selectedLootButton
-	LootFrame.selectedSlot
-	LootFrame.selectedQuality
-	LootFrame.selectedItemName
-	]]
-
-	local _, lootName, lootQuantity, rarity = GetLootSlotInfo(LootFrame.selectedSlot);
-	local link = GetLootSlotLink(LootFrame.selectedSlot)
-    local itemID = self:GetItemIDFromLink(link)
-
-    -- Traverse all lootslots and see how many of this item we have in total.
-    local totalQuantity = 0
-    local numLootSlots = GetNumLootItems();
-    for slot=1, numLootSlots do
-        local slotLink = GetLootSlotLink(slot);
-        local slotItemID = self:GetItemIDFromLink(slotLink)
-        if slotItemID and slotItemID==itemID then
-
-            local _, _, slotQ, _ = GetLootSlotInfo(slot);
-
-            -- A little sanity check; lets see if slotQuantity == 1
-            if slotQ~=1 then
-                self:Print( format("Немогу перераспределить %s  потому как число != 1 (%s). Пожалуйста зделайте это вручную.", link, slotQ) )
-                return;
+    local previous = self:GetLoot(link)
+    if previous and previous.slots then
+        for _, slot in ipairs(previous.slots) do
+            if slot.pending and slot.pending.untilTime >= GetTime() then
+                if previous.epoch == self.lootEpoch and previous.key == key then
+                    self:ReloadMLTableForLoot(previous.id)
+                else
+                    self:Print("Дождитесь подтверждения предыдущей выдачи предмета.")
+                end
+                return
             end
-
-            totalQuantity = totalQuantity + 1
         end
-
-        self:Debug( format( 'OPEN_MASTER_LOOT_LIST: clicked %sx%s; slotCount %s; slotID %s; slotitem: %s', tostring(link), tostring(totalQuantity), tostring(numLootSlots), tostring(slot), tostring(slotLink) ) )
     end
-
-    -- Fallback
-    if not itemID then
-        self:Print( format('Немогу получить количество с %s (не найдена вещь)', tostring(link)) );
-        totalQuantity = 1
+    local slots, candidates = {}, {}
+    local function IncludeSlot(index)
+        if ItemKey(GetLootSlotLink(index)) ~= key then return end
+        local _, _, amount = GetLootSlotInfo(index)
+        if amount ~= 1 then return end
+        local slot = {index = index, source = LootSource(index)}
+        if previous and previous.epoch == self.lootEpoch and previous.key == key then
+            for _, old in ipairs(previous.slots) do
+                if old.index == index and old.source == slot.source then slot = old end
+            end
+        end
+        if slot.taken then return end
+        slots[#slots + 1] = slot
+        for i = 1, MAX_RAID_MEMBERS do
+            local name = GetMasterLootCandidate(index, i)
+            if name then candidates[Ambiguate(name, "none")] = true end
+        end
     end
-
-    -- Another sanity check... Check total quantity > 1
-    if totalQuantity<1 then
-        self:Print( format("Немогу перераспределить %s потому что общее число < 1 (%s). Пожалуйста зделайте это вручную.", link, totalQuantity) )
-		return;
+    IncludeSlot(selected)
+    for index = 1, count do
+        if index ~= selected then IncludeSlot(index) end
     end
+    local totalQuantity = #slots
+    if totalQuantity == 0 or not next(candidates) then return end
 
-    -- Lootmaster is handling the loot, so lets close the default popup, unless alt is pressed
-    if not IsAltKeyDown() then
-        CloseDropDownMenus();
+    if previous and (previous.manual or not previous.mayDistribute or previous.key ~= key
+            or (previous.epoch ~= self.lootEpoch and (not slots[1].source or previous.source ~= slots[1].source))) then
+        local id = previous.id
+        if self.frame and self.frame.currentLoot == previous then self.frame.currentLoot = nil end
+        self.lootTable[id] = nil
+        previous = nil
     end
-
-    -- Check to see if we already have the loot registered
-    if self:GetLootID(link) then
-        -- loot is already registered, just update the ui and do nothing.
-        local loot = self:GetLoot(link);
-        loot.quantity = totalQuantity or 1
-        self:ReloadMLTableForLoot( link );
-        self:Debug( format('Обновил %s количество до %s', tostring(link), tostring(tonumber(totalQuantity)) ), true )
-        return;
+    local lootID = self:AddLoot(link, true, totalQuantity)
+    if not lootID then return self:Print("Предмет пока не загружен. Выберите его ещё раз.") end
+    local loot = self.lootTable[lootID]
+    loot.key, loot.slots, loot.epoch = key, slots, self.lootEpoch
+    loot.source, loot.quantity = slots[1].source, totalQuantity
+    for name in pairs(candidates) do
+        if not self:IsCandidate(lootID, name) then self:AddCandidate(lootID, name) end
     end
-
-	-- Register the loot in the loottable
-	local lootID = self:AddLoot(link, true, totalQuantity);
-    if not lootID then return self:Print('Немогу зарегестрировать лут') end;
-
-    -- Auto announce?
-    local autoAnnounce = rarity >= (LootMaster.db.profile.auto_announce_threshold or 4);
-    if LootMaster.db.profile.auto_announce_threshold == 0 then autoAnnounce=false end;
-
-	-- Ok Lets see. Who are the candidates for this slot?
-	for candidateID = 1, 40 do repeat
-		local candidate = GetMasterLootCandidate(candidateID)
-		if not candidate then break end;
-
-		if not self:IsCandidate( lootID, candidate ) then
-
-			-- Create the candidate for link;
-			self:AddCandidate( lootID, candidate );
-		end
-	until true end
-
-    -- Set the loot status to not announced.
-    self.lootTable[lootID].announced = false;
+    if not IsAltKeyDown() then CloseDropDownMenus() end
+    if previous then
+        self:ReloadMLTableForLoot(lootID)
+        return
+    end
+    loot.announced = false
+    local threshold = LootMaster.db.profile.auto_announce_threshold or 4
+    local autoAnnounce = threshold > 0 and rarity >= threshold
 
     -- Lets see if we have to autoloot
     if LootMaster.db.profile.AutoLootThreshold~=0 and LootMaster.db.profile.AutoLooter and LootMaster.db.profile.AutoLooter~='' and self.lootTable[lootID].autoLootable then
@@ -1863,9 +1883,8 @@ function LootMasterML:OPEN_MASTER_LOOT_LIST()
         else
             if self:IsCandidate( lootID, LootMaster.db.profile.AutoLooter or '' ) then
                 self:Print(format('Авто лут %s игроку %s', link or 'nil', LootMaster.db.profile.AutoLooter or 'nil'))
-                -- dont know if it will ever happen, but send all matching items to the autolooter
-                for i=1, totalQuantity do
-                    self:GiveLootToCandidate( lootID, LootMaster.db.profile.AutoLooter or '', LootMaster.LOOTTYPE.BANK )
+                for i = 1, totalQuantity do
+                    if not self:GiveLootToCandidate(lootID, LootMaster.db.profile.AutoLooter, LootMaster.LOOTTYPE.BANK) then break end
                 end
             else
                 self:Print(format('Авто лут %s игроку %s провален. Не кандидат для этого лута.', link or 'nil', LootMaster.db.profile.AutoLooter or 'nil'))

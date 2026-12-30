@@ -1376,14 +1376,14 @@ local function CreateEPGPFrameStandings()
     f:SetWidth(t:GetStringWidth() + 4 * tl:GetWidth() + cb:GetWidth())
 
     local function HideWhileNotInRaid(self)
-        if UnitInRaid("player") then
+        if IsInRaid() then
             self:Show()
         else
             self:Hide()
         end
     end
 
-    f:RegisterEvent("RAID_ROSTER_UPDATE")
+    f:RegisterEvent("GROUP_ROSTER_UPDATE")
     f:SetScript("OnEvent", HideWhileNotInRaid)
     f:SetScript("OnShow", HideWhileNotInRaid)
 
@@ -1529,7 +1529,7 @@ local function CreateEPGPFrameStandings()
     function modeText:TextUpdate()
         if not main:IsVisible() then return end
         local mode
-        if UnitInRaid("player") then
+        if IsInRaid() then
             mode = "|cFFFF0000" .. RAID .. "|r"
         else
             mode = "|cFF00FF00" .. GUILD .. "|r"
@@ -1695,7 +1695,7 @@ local function CreateEPGPFrameStandings()
                     row.cells[4]:SetFormattedText("%.4g", pr)
                 end
                 row.check:Hide()
-                if UnitInRaid("player") and EPGP:StandingsShowEveryone() then
+                if IsInRaid() and EPGP:StandingsShowEveryone() then
                     if EPGP:IsMemberInAwardList(row.name) then
                         row.check:Show()
                     end
@@ -1741,6 +1741,11 @@ local function CreateEPGPFrameStandings()
             FauxScrollFrame_OnVerticalScroll(
                 self, value, rowFrame.rowHeight, UpdateStandings)
         end)
+end
+
+function mod:OnDisable()
+    if EPGPFrame then HideUIPanel(EPGPFrame) end
+    if EPGPExportImportFrame then EPGPExportImportFrame:Hide() end
 end
 
 function mod:OnEnable()

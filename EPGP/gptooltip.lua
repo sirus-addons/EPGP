@@ -60,12 +60,15 @@ mod.optionsArgs = {
 function mod:OnEnable()
   GP:SetQualityThreshold(self.db.profile.threshold)
 
-  local obj = EnumerateFrames()
-  while obj do
-    if obj:IsObjectType("GameTooltip") then
-      assert(obj:HasScript("OnTooltipSetItem"))
-      self:HookScript(obj, "OnTooltipSetItem", OnTooltipSetItem)
+  for _, name in ipairs({
+    "GameTooltip", "ItemRefTooltip",
+    "ShoppingTooltip1", "ShoppingTooltip2", "ShoppingTooltip3",
+    "ItemRefShoppingTooltip1", "ItemRefShoppingTooltip2", "ItemRefShoppingTooltip3",
+    "WorldMapTooltip", "WorldMapCompareTooltip1", "WorldMapCompareTooltip2", "WorldMapCompareTooltip3"
+  }) do
+    local tooltip = _G[name]
+    if tooltip and tooltip:HasScript("OnTooltipSetItem") then
+      self:SecureHookScript(tooltip, "OnTooltipSetItem", OnTooltipSetItem)
     end
-    obj = EnumerateFrames(obj)
   end
 end

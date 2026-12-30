@@ -30,12 +30,7 @@ local loot_queue = {}
 local timer
 
 local function IsRLorML()
-  if UnitInRaid("player") then
-    local loot_method, ml_party_id, ml_raid_id = GetLootMethod()
-    if loot_method == "master" and ml_party_id == 0 then return true end
-    if loot_method ~= "master" and IsRaidLeader() then return true end
-  end
-  return false
+  return EPGP:IsRaidController()
 end
 
 function mod:PopLootQueue()
@@ -81,7 +76,9 @@ function mod:PopLootQueue()
   end
 end
 
-local function LootReceived(event_name, player, itemLink, quantity)
+local function LootReceived(event_name, player, itemLink, quantity, slotID, assignment)
+  if assignment then return end
+  if not slotID and LootMasterML and LootMasterML.TrackingEnabled and LootMasterML:TrackingEnabled() then return end
   if IsRLorML() and CanEditOfficerNote() then
     local itemID = tonumber(itemLink:match("item:(%d+)") or 0)
     if not itemID then return end
@@ -143,4 +140,7 @@ end
 
 function mod:OnDisable()
   LLN.UnregisterAllCallbacks(self)
+  wipe(loot_queue)
+  timer = nil
+  in_combat = false
 end

@@ -2,6 +2,14 @@ local L = LibStub("AceLocale-3.0"):GetLocale("EPGP")
 local GP = LibStub("LibGearPoints-1.0")
 local Debug = LibStub("LibDebug-1.0")
 
+function EPGP:RefreshOptions()
+  local registry = LibStub("AceConfigRegistry-3.0")
+  registry:NotifyChange("EPGP Options")
+  for name, m in self:IterateModules() do
+    if m.optionsName then registry:NotifyChange("EPGP " .. name) end
+  end
+end
+
 function EPGP:SetupOptions()
   local options = {
     name = "EPGP",
@@ -24,6 +32,7 @@ function EPGP:SetupOptions()
         type = "execute",
         name = L["List errors"],
         desc = L["Lists errors during officer note parsing to the default chat frame. Examples are members with an invalid officer note."],
+        disabled = function() return not EPGP:CanReadNotes() end,
         func = function()
                  local outputFunc = function(s) DEFAULT_CHAT_FRAME:AddMessage(s) end
                  EPGP:ReportErrors(outputFunc)
@@ -34,7 +43,10 @@ function EPGP:SetupOptions()
         type = "execute",
         name = L["Reset EPGP"],
         desc = L["Resets EP and GP of all members of the guild. This will set all main toons' EP and GP to 0. Use with care!"],
-        func = function() StaticPopup_Show("EPGP_RESET_EPGP") end,
+        disabled = function() return not EPGP:CanResetEPGP() end,
+        func = function()
+          if EPGP:CanResetEPGP() then StaticPopup_Show("EPGP_RESET_EPGP") end
+        end,
       },
     },
   }
@@ -66,6 +78,7 @@ function EPGP:SetupOptions()
         type = "toggle",
         width = "full",
         name = ENABLE,
+        disabled = function() return not EPGP:HasGuildData() end,
         get = "IsEnabled",
         set = "SetEnabled",
       }
@@ -105,7 +118,7 @@ function EPGP:ProcessCommand(str)
     local member, reason, amount = self:GetArgs(str, 3, nextpos)
     amount = tonumber(amount)
     if member and self:CanIncEPBy(reason, amount) then
-      self:IncEPBy(member, reason, amount)
+      self:IncEPBy(Ambiguate(member, "none"), reason, amount)
     end
   elseif command == "gp" then
     local member, itemlink, amount = self:GetArgs(str, 3, nextpos)
@@ -120,7 +133,7 @@ function EPGP:ProcessCommand(str)
     end
 
     if member and self:CanIncGPBy(itemlink, amount) then
-      self:IncGPBy(member, itemlink, amount)
+      self:IncGPBy(Ambiguate(member, "none"), itemlink, amount)
     end
   elseif command == "decay" then
     if EPGP:CanDecayEPGP() then
@@ -143,7 +156,9 @@ function EPGP:ProcessCommand(str)
 end
 
 function EPGP:ToggleUI()
-  if EPGPFrame and IsInGuild() then
+  if not IsInGuild() then
+    self:Print(ERR_GUILD_PLAYER_NOT_IN_GUILD)
+  elseif EPGPFrame and self:HasGuildData() then
     if EPGPFrame:IsShown() then
       HideUIPanel(EPGPFrame)
     else

@@ -15,7 +15,7 @@
 -- the log.
 --
 
-local mod = EPGP:NewModule("log", "AceComm-3.0", "AceTimer-3.0")
+local mod = EPGP:NewModule("log", "EPGP-AceComm-3.0", "AceTimer-3.0")
 
 local L = LibStub:GetLibrary("AceLocale-3.0"):GetLocale("EPGP")
 local GS = LibStub("LibGuildStorage-1.0")
@@ -89,7 +89,10 @@ local function NormalizeRecord(record)
     end
 end
 
-local function AppendToLog(kind, event_type, name, reason, amount, mass, undo)
+local recordKinds = { EPAward = "EP", GPAward = "GP", BankedItem = "BI" }
+
+local function AppendToLog(event_type, name, reason, amount, mass, undo)
+    local kind = recordKinds[event_type]
     -- Clear the redo table
     if not undo then
         for k, _ in ipairs(mod.db.profile.redo) do
@@ -471,7 +474,7 @@ local SendNextSyncLog
 
 local function OnSyncLogSent(state, sent, total)
     if sent >= total then
-        C_Timer:After(0, function() SendNextSyncLog(state) end)
+        C_Timer.After(0, function() SendNextSyncLog(state) end)
     end
 end
 
@@ -508,7 +511,7 @@ function mod:EPGP_SYNC_REQUEST(tag, msg, channel, sender)
         return
     end
 
-    if sender == self_player_name then
+    if sender == self_player_name or not GS:GetRank(sender) then
         return
     end
 
@@ -612,13 +615,27 @@ function mod:EPGP_SYNC_RESPONSE(tag, msg, channel, sender)
     end
     SortSyncedLog()
 end
+function mod:OnDisable()
+    EPGP.UnregisterAllCallbacks(self)
+    if EPGP.db then EPGP.db.UnregisterCallback(self, "OnDatabaseShutdown") end
+    wipe(sync_sending)
+    sync_sort_timer = nil
+    sync_dirty = false
+end
+
 local calcLatestTime = 60 * 60 * 24 * 7
 function mod:OnEnable()
-    EPGP.RegisterCallback(mod, "EPAward", AppendToLog, "EP")
-    EPGP.RegisterCallback(mod, "GPAward", AppendToLog, "GP")
-    EPGP.RegisterCallback(mod, "BankedItem", AppendToLog, "BI")
+    wipe(exists_logs)
+    wipe(sync_logs)
+    wipe(sync_sending)
+    wipe(sync_players_in_progress)
+    wipe(filtered)
+    filter = ""
+    for event in pairs(recordKinds) do
+        EPGP.RegisterCallback(mod, event, AppendToLog)
+    end
     mod:RegisterComm("EPGP", "LogSync")
-    mod:RegisterComm("EPGP_SYNC_REQUEST", "EPGP_SYNC_REQUEST")
+    mod:RegisterComm("EPGP_SYNC_REQ", "EPGP_SYNC_REQUEST")
     mod:RegisterComm("EPGP_SYNC_LOG", "EPGP_SYNC_LOG")
 
     -- Upgrade the logs from older dbs
@@ -631,6 +648,10 @@ function mod:OnEnable()
         EPGP.db.profile.redo = nil
     end
 
+    for _, record in ipairs(self.db.profile.redo) do
+        NormalizeRecord(record)
+        record[6] = record[6] or "Unknown"
+    end
     self.db.profile.filter = nil
     self.db.profile.filtred_logs = nil
 
@@ -643,7 +664,7 @@ function mod:OnEnable()
         latest_time = latest_log[1]
     end
     exists_floor = latest_time - calcLatestTime
-    mod:SendCommMessage("EPGP_SYNC_REQUEST", tostring(latest_time), "GUILD", nil, "BULK")
+    mod:SendCommMessage("EPGP_SYNC_REQ", tostring(latest_time), "GUILD", nil, "BULK")
 
     for _, log in pairs(logs) do
         NormalizeRecord(log)

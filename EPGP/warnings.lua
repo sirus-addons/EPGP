@@ -1,4 +1,4 @@
-local mod = EPGP:NewModule("warnings", "AceHook-3.0")
+local mod = EPGP:NewModule("warnings", "AceHook-3.0", "AceEvent-3.0")
 
 local L = LibStub("AceLocale-3.0"):GetLocale("EPGP")
 
@@ -7,9 +7,11 @@ StaticPopupDialogs["EPGP_OFFICER_NOTE_WARNING"] = {
   button1 = YES,
   button2 = NO,
   timeout = 0,
-  OnAccept = function(self)
+  OnAccept = function(self, member)
                self:Hide()
-               mod.hooks[GuildMemberOfficerNoteBackground]["OnMouseUp"]()
+               if member and CanEditOfficerNote() and GetGuildRosterInfo(GetGuildRosterSelection()) == member then
+                 StaticPopup_Show("SET_GUILDOFFICERNOTE")
+               end
              end,
   whileDead = 1,
   hideOnEscape = 1,
@@ -31,15 +33,30 @@ mod.dbDefaults = {
   }
 }
 
-function mod:OnEnable()
-  local function officer_note_warning()
-    StaticPopup_Show("EPGP_OFFICER_NOTE_WARNING")
-  end
+local function OfficerNoteWarning()
+  if not StaticPopup_Visible("SET_GUILDOFFICERNOTE") then return end
+  local member = GetGuildRosterInfo(GetGuildRosterSelection())
+  if not member or not CanEditOfficerNote() then return end
+  StaticPopup_Hide("SET_GUILDOFFICERNOTE")
+  StaticPopup_Show("EPGP_OFFICER_NOTE_WARNING", nil, nil, member)
+end
 
-  if GuildMemberOfficerNoteBackground and
-     GuildMemberOfficerNoteBackground:HasScript("OnMouseUp") then
-    self:RawHookScript(GuildMemberOfficerNoteBackground, "OnMouseUp",
-                       officer_note_warning)
+function mod:HookOfficerNote()
+  local frame = GuildMemberOfficerNoteBackground
+  if not frame or not frame:HasScript("OnMouseUp") then return end
+  self:UnregisterEvent("ADDON_LOADED")
+  self:SecureHookScript(frame, "OnMouseUp", OfficerNoteWarning)
+  return true
+end
+
+function mod:OnDisable()
+  EPGP.UnregisterAllCallbacks(self)
+  StaticPopup_Hide("EPGP_OFFICER_NOTE_WARNING")
+end
+
+function mod:OnEnable()
+  if not self:HookOfficerNote() then
+    self:RegisterEvent("ADDON_LOADED", "HookOfficerNote")
   end
 
   local events_for_multiple_masters_warning = {

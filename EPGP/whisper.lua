@@ -12,12 +12,14 @@ if ChatThrottleLib then
 end
 
 function mod:CHAT_MSG_WHISPER(event_name, msg, sender)
-  if not UnitInRaid("player") then return end
+  if not IsInRaid() then return end
+  sender = Ambiguate(sender, "none")
 
   if msg:sub(1, 12):lower() ~= 'epgp standby' then return end
 
   local member = msg:sub(13):match("([^ ]+)")
   if member then
+    member = Ambiguate(member, "none")
     -- http://lua-users.org/wiki/LuaUnicode
     local firstChar, offset = member:match("([%z\1-\127\194-\244][\128-\191]*)()")
     member = firstChar:upper()..member:sub(offset):lower()
@@ -110,4 +112,5 @@ end
 
 function mod:OnDisable()
   EPGP.UnregisterAllCallbacks(self)
+  wipe(senderMap)
 end

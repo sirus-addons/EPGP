@@ -13,11 +13,19 @@ end
 function mod:AnnounceTo(medium, fmt, ...)
   if not medium then return end
 
-  local channel = GetChannelName(self.db.profile.channel or 0)
-
-  -- Override raid and party if we are not grouped
-  if (medium == "RAID" or medium == "GUILD") and not UnitInRaid("player") then
-    medium = "GUILD"
+  local channel
+  if medium == "RAID" or medium == "PARTY" then
+    if not IsInGroup() then return end
+    if IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then
+      medium = "INSTANCE_CHAT"
+    elseif not IsInRaid() then
+      medium = "PARTY"
+    end
+  elseif medium == "CHANNEL" then
+    channel = GetChannelName(self.db.profile.channel or 0)
+    if not channel or channel == 0 then return end
+  elseif (medium == "GUILD" or medium == "OFFICER") and not IsInGuild() then
+    return
   end
 
   local msg = string.format(fmt, ...)
@@ -82,11 +90,11 @@ end
 
 function mod:MassGPAward(event_name, names, reason, amount, extras_names, extras_reason, extras_amount)
   local normal = MakeCommaSeparated(names)
-  mod:Announce("%+d GP (%s) для %s", amount, reason, normal)
+  mod:Announce(L["%+d GP (%s) to %s"], amount, reason, normal)
 
   if extras_names then
-  local extras = MakeCommaSeparated(extras_names)
-  mod:Announce(L["%+d EP (%s) to %s"], extras_amount, extras_reason, extras)
+    local extras = MakeCommaSeparated(extras_names)
+    mod:Announce(L["%+d GP (%s) to %s"], extras_amount, extras_reason, extras)
   end
 end
 
@@ -96,16 +104,18 @@ end
 
 function mod:StartRecurringAward(event_name, reason, amount, mins)
   local fmt, val = SecondsToTimeAbbrev(mins * 60)
-  mod:Announce(L["Start recurring award (%s) %d EP/%s"], reason, amount, fmt:format(val))
+  local message = EPGP:RunningRecurringGP() and L["Start recurring award (%s) %d GP/%s"] or L["Start recurring award (%s) %d EP/%s"]
+  mod:Announce(message, reason, amount, fmt:format(val))
 end
 
 function mod:ResumeRecurringAward(event_name, reason, amount, mins)
   local fmt, val = SecondsToTimeAbbrev(mins * 60)
-  mod:Announce(L["Resume recurring award (%s) %d EP/%s"], reason, amount, fmt:format(val))
+  local message = EPGP:RunningRecurringGP() and L["Resume recurring award (%s) %d GP/%s"] or L["Resume recurring award (%s) %d EP/%s"]
+  mod:Announce(message, reason, amount, fmt:format(val))
 end
 
-function mod:StopRecurringAward(event_name)
-  mod:Announce(L["Stop recurring award"])
+function mod:StopRecurringAward(event_name, silent)
+  if not silent then mod:Announce(L["Stop recurring award"]) end
 end
 
 function mod:EPGPReset(event_name)

@@ -25,19 +25,27 @@ local frame = lib.frame
 frame:UnregisterAllEvents()
 frame:SetScript("OnEvent", nil)
 
--- Some tables we need to cache the contents of the loot slots
-local distributionCache = {}
-local distributionTimers = {}
+local slots = {}
+local pending = {}
+local CONFIRM_TIMEOUT = 15
 
--- Sets the timeout before emulating a loot message
-local EMULATE_TIMEOUT = 5
+local function ItemKey(link)
+  local key = link and link:match("item:[^|]+")
+  return key and key:gsub("^(item:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:)[^:]*", "%1")
+end
 
--- Create a handle for a emulation timer
-local function GenerateDistributionID(player, itemLink, quantity)
-  return format('%s:%s:%s',
-                tostring(player),
-                tostring(itemLink),
-                tostring(quantity))
+local function RemoveAssignment(data)
+  if slots[data.slotID] == data then slots[data.slotID] = nil end
+  for i, current in ipairs(pending) do
+    if current == data then
+      table.remove(pending, i)
+      break
+    end
+  end
+  if data.timer then
+    AceTimer:CancelTimer(data.timer, true)
+    data.timer = nil
+  end
 end
 
 local function ParseLootMessage(msg)
@@ -63,133 +71,71 @@ local function ParseLootMessage(msg)
 end
 
 local function HandleLootMessage(msg)
-  local player, itemLink, quantity = ParseLootMessage(msg)
-  if player and itemLink and quantity then
-    Debug('Firing LootReceived(%s, %s, %d)', player, itemLink, quantity)
-
-    -- See if we can find a timer for the out of range bug
-    local distributionID = GenerateDistributionID(player, itemLink, quantity)
-    if distributionTimers[distributionID] then
-      -- A timer has been found for this item, stop that timer asap
-      Debug('Stopping loot message emulate timer %s', distributionID)
-      AceTimer:CancelTimer(distributionTimers[distributionID], true)
-      distributionTimers[distributionID] = nil
-      distributionCache[distributionID] = nil
+  local name, link, quantity = ParseLootMessage(msg)
+  local key = ItemKey(link)
+  if not name or not key or not quantity then return end
+  name = Ambiguate(name, "none")
+  local matched
+  for _, data in ipairs(pending) do
+    if data.candidate == name and data.key == key and data.quantity == quantity then
+      if not matched or data.timer then matched = data end
+      if data.timer then break end
     end
+  end
+  if matched then RemoveAssignment(matched) end
+  callbacks:Fire("LootReceived", name, link, quantity, matched and matched.slotID, matched and matched.assignment)
+end
 
-    -- See if we can find a entry in the distributionCache.
-    -- This happens when the loot message is sent before the LOOT_SLOT_CLEARED event
-    local slotData = distributionCache[distributionID]
-    if slotData then
-      -- The loot message for this item has been sent before the slot cleared event.
-      -- Clear out the distributionCache
-      Debug('STOPPING all handling for %s, loot message sent before LOOT_SLOT_CLEARED.', distributionID)
-      distributionCache[slotData.slotID] = nil
-      distributionCache[distributionID] = nil
-    end
+function lib:EmulateLoot(name, link)
+  HandleLootMessage(LOOT_ITEM:format(name, link))
+end
 
-    callbacks:Fire("LootReceived", player, itemLink, quantity)
+local function OnLootTimer(data)
+  data.timer = nil
+  RemoveAssignment(data)
+  if data.assignment then
+    callbacks:Fire("LootUnconfirmed", data.itemLink, data.slotID, data.assignment)
   end
 end
 
-local function EmulateEvent(event, ...)
-  for _, frame in pairs({GetFramesRegisteredForEvent(event)}) do
-    local func = frame:GetScript('OnEvent')
-    pcall(func, frame, event, ...)
-  end
+local function LOOT_SLOT_CLEARED(event, slotID)
+  local data = slots[slotID]
+  if not data then return end
+  slots[slotID] = nil
+  data.timer = AceTimer:ScheduleTimer(OnLootTimer, CONFIRM_TIMEOUT, data)
 end
 
---[[  BLIZZARD BUGFIX: Looter out of range
-  For a long time there has been a bug when people
-  that receive masterloot but they're out of range
-  of the Master Looter (ML), the ML doesn't receive
-  the 'player X receives Item Y.' message. The code
-  below tries to fix this problem by hooking the
-  GiveMasterLoot() function and remembering to which
-  player the ML tried to send the loot. The ML always
-  receives the LOOT_SLOT_CLEARED events, so we can
-  safely assume that the last player the ML tried to
-  send to loot to, is the one who received the item.
-  This obviously only works when using master loot, not
-  group loot.
-]]--
-
--- Triggers when MasterLoot has been handed out but
--- no loot message has been received within the timeframe
-local function OnLootTimer(slotData)
-  local candidate = slotData.candidate
-  local itemLink = slotData.itemLink
-  local quantity = slotData.quantity
-  local distributionID = slotData.distributionID
-
-  if not distributionID then return end
-  distributionTimers[distributionID] = nil
-  distributionCache[distributionID] = nil
-
-  Debug('Emulating lootmessage for %s', distributionID)
-  print(format('No loot message received while %s received %sx%s, player was probably out of range. Emulating loot message locally:',
-               candidate,
-               itemLink,
-               quantity))
-
-  -- Emulate the event so other addons can benefit from it aswell.
-  if quantity == 1 then
-    EmulateEvent('CHAT_MSG_LOOT', LOOT_ITEM:format(candidate, itemLink), '', '', '', '')
-  else
-    EmulateEvent('CHAT_MSG_LOOT', LOOT_ITEM_MULTIPLE:format(candidate, itemLink, quantity), '', '', '', '')
-  end
-end
-
---- This handler gets called when a loot slot gets cleared.
---  This is where we detect who got the item
-local function LOOT_SLOT_CLEARED(event, slotID, ...)
-  -- Someone looted a slot, lets see if we have someone registered for it
-  local slotData = distributionCache[slotID]
-  if slotData then
-    -- Ok, we know who got the item but the server might also still send the
-    -- 'player X receives Item Y' message. We'll need to wait for a little while
-    -- and see if the server still sends us this message. If it doesn't, we should
-    -- emulate the message ourselves. Note that this is fairly optimized because it
-    -- only starts timers for loot that was handed out using GiveMasterLoot() and
-    -- doesn't start timers for any normal loot.
-
-    -- Fetch the name for the timer from the slotData
-    local distributionID = slotData.distributionID
-    Debug("LibLootNotify: (%s) creating timer %s", event, distributionID)
-
-    -- Schedule a timer for this loot
-    distributionTimers[distributionID] = AceTimer:ScheduleTimer(OnLootTimer, EMULATE_TIMEOUT, slotData)
-  end
-
-  -- Clear our slot entry since the slot is now empty
-  distributionCache[slotID] = nil
-end
-
--- Hook the GiveMasterLoot function so we can intercept the slotID and candidate
-local function GiveMasterLootHandler(slotID, candidateID, ...)
-  local candidate = tostring(GetMasterLootCandidate(candidateID))
-  local itemLink = tostring(GetLootSlotLink(slotID))
-  Debug("LibLootNotify: GiveMasterLoot(%s, %s)", itemLink, candidate)
-  local slotData = {
-    candidate   = candidate,
-    itemLink    = itemLink,
-    quantity    = select(3, GetLootSlotInfo(slotID)) or 1,
-    slotID      = slotID
+local function TrackSlot(slotID, candidate, link, quantity, assignment)
+  local key = ItemKey(link)
+  if not candidate or not key then return end
+  if slots[slotID] then RemoveAssignment(slots[slotID]) end
+  local data = {
+    candidate = Ambiguate(candidate, "none"),
+    itemLink = link,
+    key = key,
+    quantity = quantity or 1,
+    assignment = assignment or false,
+    slotID = slotID,
   }
-  local distributionID = GenerateDistributionID(candidate, itemLink, slotData.quantity)
-  slotData.distributionID = distributionID
-
-  -- Sometimes the CHAT_MSG_LOOT event is called before the LOOT_SLOT_CLEARED and sometimes
-  -- it's the way around. We're registering two ways of looking up the item in our table.
-  -- One way is by slotID and the other is by player:itemlink:quantity. These keys will never
-  -- overlap so it's safe to store them in the same table.
-  distributionCache[slotID] = slotData
-  distributionCache[distributionID] = slotData
+  slots[slotID] = data
+  pending[#pending + 1] = data
 end
 
--- Unhook the function if it's already hooked by older versions of the library
+function lib:TrackAssignment(slotID, candidate, link, assignment)
+  TrackSlot(slotID, candidate, link, 1, assignment)
+end
+
+local function GiveMasterLootHandler(slotID, candidateID)
+  if slotID > GetNumLootItems() then return end
+  local candidate = GetMasterLootCandidate(slotID, candidateID)
+  local link = GetLootSlotLink(slotID)
+  if candidate and link then
+    TrackSlot(slotID, candidate, link, (select(3, GetLootSlotInfo(slotID))))
+  end
+end
+
 if lib:IsHooked("GiveMasterLoot") then lib:Unhook("GiveMasterLoot") end
-lib:Hook("GiveMasterLoot", GiveMasterLootHandler, true)
+lib:SecureHook("GiveMasterLoot", GiveMasterLootHandler)
 
 --[[###############################################--
       REGISTER EVENTS
@@ -205,7 +151,7 @@ frame:SetScript("OnEvent",
                   elseif event == "LOOT_SLOT_CLEARED" then
                     LOOT_SLOT_CLEARED(event, ...)
                   elseif event == "LOOT_CLOSED" then
-                    wipe(distributionCache)
+                    for _, data in pairs(slots) do RemoveAssignment(data) end
                   end
                 end)
 frame:Show()

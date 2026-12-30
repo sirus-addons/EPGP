@@ -2,8 +2,8 @@
 Name: AceLibrary
 Revision: $Rev: 1091 $
 Developed by: The Ace Development Team (http://www.wowace.com/index.php/The_Ace_Development_Team)
-Inspired By: Iriel (iriel@vigilance-committee.org)
-             Tekkub (tekkub@gmail.com)
+Inspired By: Iriel
+             Tekkub
              Revision: $Rev: 1091 $
 Website: http://www.wowace.com/
 Documentation: http://www.wowace.com/index.php/AceLibrary
@@ -27,39 +27,40 @@ if previous and not previous:IsNewVersion(ACELIBRARY_MAJOR, ACELIBRARY_MINOR) th
 do
 	-- LibStub is a simple versioning stub meant for use in Libraries.  http://www.wowace.com/wiki/LibStub for more info
 	-- LibStub is hereby placed in the Public Domain -- Credits: Kaelten, Cladhaire, ckknight, Mikk, Ammo, Nevcairiel, joshborke
-	local LIBSTUB_MAJOR, LIBSTUB_MINOR = "LibStub", 2  -- NEVER MAKE THIS AN SVN REVISION! IT NEEDS TO BE USABLE IN ALL REPOS!
-	local LibStub = _G[LIBSTUB_MAJOR]
+local LIBSTUB_MAJOR, LIBSTUB_MINOR = "LibStub", 1002  -- NEVER MAKE THIS AN SVN REVISION! IT NEEDS TO BE USABLE IN ALL REPOS!
+local LibStub = _G[LIBSTUB_MAJOR]
 
-	if not LibStub or LibStub.minor < LIBSTUB_MINOR then
-		LibStub = LibStub or {libs = {}, minors = {} }
-		_G[LIBSTUB_MAJOR] = LibStub
-		LibStub.minor = LIBSTUB_MINOR
-		
-		function LibStub:NewLibrary(major, minor)
-			assert(type(major) == "string", "Bad argument #2 to `NewLibrary' (string expected)")
-			minor = assert(tonumber(strmatch(minor, "%d+")), "Minor version must either be a number or contain a number.")
-			local oldminor = self.minors[major]
-			if oldminor and oldminor >= minor then return nil end
-			self.minors[major], self.libs[major] = minor, self.libs[major] or {}
-			return self.libs[major], oldminor
-		end
-		
-		function LibStub:GetLibrary(major, silent)
-			if not self.libs[major] and not silent then
-				error(("Cannot find a library instance of %q."):format(tostring(major)), 2)
-			end
-			return self.libs[major], self.minors[major]
-		end
-		
-		function LibStub:IterateLibraries() return pairs(self.libs) end
-		setmetatable(LibStub, { __call = LibStub.GetLibrary })
+if not LibStub or LibStub.minor < LIBSTUB_MINOR then
+	LibStub = LibStub or {libs = {}, minors = {} }
+	_G[LIBSTUB_MAJOR] = LibStub
+	LibStub.minor = LIBSTUB_MINOR
+
+	function LibStub:NewLibrary(major, minor)
+		assert(type(major) == "string", "Bad argument #2 to `NewLibrary' (string expected)")
+		minor = assert(tonumber(strmatch(minor, "%d+")), "Minor version must either be a number or contain a number.")
+
+		local oldminor = self.minors[major]
+		if oldminor and oldminor >= minor then return nil end
+		self.minors[major], self.libs[major] = minor, self.libs[major] or {}
+		return self.libs[major], oldminor
 	end
+
+	function LibStub:GetLibrary(major, silent)
+		if not self.libs[major] and not silent then
+			error(("Cannot find a library instance of %q."):format(tostring(major)), 2)
+		end
+		return self.libs[major], self.minors[major]
+	end
+
+	function LibStub:IterateLibraries() return pairs(self.libs) end
+	setmetatable(LibStub, { __call = LibStub.GetLibrary })
+end
 end
 local LibStub = _G.LibStub
 
 -- If you don't want AceLibrary to enable libraries that are LoadOnDemand but
 -- disabled in the addon screen, set this to true.
-local DONT_ENABLE_LIBRARIES = nil
+local DONT_ENABLE_LIBRARIES = true
 
 local function safecall(func,...)
     local success, err = pcall(func,...)
@@ -76,14 +77,14 @@ local function error(self, message, ...)
 	if type(self) ~= "table" then
 		return _G.error(("Bad argument #1 to `error' (table expected, got %s)"):format(type(self)), 2)
 	end
-	
+
 	local stack = debugstack()
 	if not message then
 		local second = stack:match("\n(.-)\n")
 		message = "error raised! " .. second
 	else
 		local arg = { ... } -- not worried about table creation, as errors don't happen often
-		
+
 		for i = 1, #arg do
 			arg[i] = tostring(arg[i])
 		end
@@ -92,7 +93,7 @@ local function error(self, message, ...)
 		end
 		message = message:format(unpack(arg))
 	end
-	
+
 	if getmetatable(self) and getmetatable(self).__tostring then
 		message = ("%s: %s"):format(tostring(self), message)
 	elseif type(rawget(self, 'GetLibraryVersion')) == "function" and AceLibrary:HasInstance(self:GetLibraryVersion()) then
@@ -100,12 +101,12 @@ local function error(self, message, ...)
 	elseif type(rawget(self, 'class')) == "table" and type(rawget(self.class, 'GetLibraryVersion')) == "function" and AceLibrary:HasInstance(self.class:GetLibraryVersion()) then
 		message = ("%s: %s"):format(self.class:GetLibraryVersion(), message)
 	end
-	
+
 	local first = stack:gsub("\n.*", "")
 	local file = first:gsub(".*\\(.*).lua:%d+: .*", "%1")
 	file = file:gsub("([%(%)%.%*%+%-%[%]%?%^%$%%])", "%%%1")
-	
-	
+
+
 	local i = 0
 	for s in stack:gmatch("\n([^\n]*)") do
 		i = i + 1
@@ -226,7 +227,7 @@ do
 					func(v, to, from)
 				end
 			end
-			
+
 			if type(k) == "table" then
 				if not recurse[k] then
 					func(k, to, from)
@@ -256,7 +257,7 @@ end
 local function destroyTable(t)
 	setmetatable(t, nil)
 	for k,v in pairs(t) do
-		t[k] = nil 
+		t[k] = nil
 	end
 end
 
@@ -311,7 +312,7 @@ do
 		end
 		return list
 	end
-	
+
 	function deepTransfer(to, from, saveFields, major, list, list2)
 		setmetatable(to, nil)
 		if not list then
@@ -381,22 +382,22 @@ local function TryToLoadStandalone(major)
 
 	AceLibrary.scannedlibs[major] = true
 
-	local name, _, _, enabled, loadable = GetAddOnInfo(major)
-	
-	loadable = (enabled and loadable) or TryToEnable(name)
-	
+	local name, _, _, _, loadable = GetAddOnInfo(major)
+
+	loadable = loadable or TryToEnable(name)
+
 	local loaded = false
 	if loadable then
 		loaded = true
 		LoadAddOn(name)
 	end
-	
-	local field = "X-AceLibrary-" .. major 
+
+	local field = "X-AceLibrary-" .. major
 	for i = 1, GetNumAddOns() do
 		if GetAddOnMetadata(i, field) then
-			name, _, _, enabled, loadable = GetAddOnInfo(i)
-			
-			loadable = (enabled and loadable) or TryToEnable(name)
+			name, _, _, _, loadable = GetAddOnInfo(i)
+
+			loadable = loadable or TryToEnable(name)
 			if loadable then
 				loaded = true
 				LoadAddOn(name)
@@ -448,7 +449,7 @@ function AceLibrary:HasInstance(major, minor)
 	if minor ~= false then
 		TryToLoadStandalone(major)
 	end
-	
+
 	local lib, ver = LibStub:GetLibrary(major, true)
 	if not lib and self.libs[major] then
 		lib, ver = self.libs[major].instance, self.libs[major].minor
@@ -598,7 +599,7 @@ function AceLibrary:Register(newInstance, major, minor, activateFunc, deactivate
 		if activateFunc then
 			safecall(activateFunc, instance, nil, nil) -- no old version, so explicit nil
 		end
-		
+
 		if externalFunc then
 			for k, data_instance in LibStub:IterateLibraries() do -- all libraries
 				tmp[k] = data_instance
@@ -613,7 +614,7 @@ function AceLibrary:Register(newInstance, major, minor, activateFunc, deactivate
 				tmp[k] = nil
 			end
 		end
-		
+
 		for k,data in pairs(self.libs) do -- only Ace libraries
 			if k ~= major and data.externalFunc then
 				safecall(data.externalFunc, data.instance, major, instance)
@@ -625,7 +626,7 @@ function AceLibrary:Register(newInstance, major, minor, activateFunc, deactivate
 		if AceEvent then
 			AceEvent.TriggerEvent(self, "AceLibrary_Register", major, instance)
 		end
-		
+
 		return instance
 	end
 	if minor <= data.minor then
@@ -636,27 +637,27 @@ function AceLibrary:Register(newInstance, major, minor, activateFunc, deactivate
 	local instance = data.instance
 	-- This is an update
 	local oldInstance = {}
-	
+
 	local libStubInstance = LibStub:GetLibrary(major, true)
 	if not libStubInstance then -- non-LibStub AceLibrary registered the library
 		-- pass
-	elseif libStubInstance ~= instance then	
+	elseif libStubInstance ~= instance then
 		error(self, "Cannot register library %q. It is already registered with LibStub.", major)
 	else
 		LibStub:NewLibrary(major, minor) -- upgrade the minor version
 	end
-	
+
 	addToPositions(newInstance, major)
 	local isAceLibrary = (AceLibrary == newInstance)
 	local old_error, old_argCheck, old_pcall
 	if isAceLibrary then
 		self = instance
 		AceLibrary = instance
-		
+
 		old_error = instance.error
 		old_argCheck = instance.argCheck
 		old_pcall = instance.pcall
-		
+
 		self.error = error
 		self.argCheck = argCheck
 		self.pcall = pcall
@@ -701,7 +702,7 @@ function AceLibrary:Register(newInstance, major, minor, activateFunc, deactivate
 		safecall(oldDeactivateFunc, oldInstance)
 	end
 	oldInstance = nil
-	
+
 	if externalFunc then
 		for k, data_instance in LibStub:IterateLibraries() do -- all libraries
 			tmp[k] = data_instance
@@ -716,7 +717,7 @@ function AceLibrary:Register(newInstance, major, minor, activateFunc, deactivate
 			tmp[k] = nil
 		end
 	end
-	
+
 	return instance
 end
 
@@ -741,7 +742,7 @@ local function manuallyFinalize(major, instance)
 		return
 	end
 	finalizedExternalLibs[major] = true
-	
+
 	for k,data in pairs(AceLibrary.libs) do -- only Ace libraries
 		if k ~= major and data.externalFunc then
 			safecall(data.externalFunc, data.instance, major, instance)
@@ -776,10 +777,10 @@ local function activate(self, oldLib, oldDeactivate)
 	for major, instance in LibStub:IterateLibraries() do
 		manuallyFinalize(major, instance)
 	end
-	
+
 	-- Expose the library in the global environment
 	_G[ACELIBRARY_MAJOR] = self
-	
+
 	if oldDeactivate then
 		oldDeactivate(oldLib)
 	end

@@ -21,7 +21,7 @@ function LootMaster:SendCommand(command, message, target)
         self:SendCommMessage("EPGPLootMasterML", formatted, "RAID", nil, "ALERT")
         self:Debug('SendCommand(RAID): '..formatted, true)
         broadcasted = true;
-    elseif UnitInParty(target) and GetNumPartyMembers()>0 then
+    elseif IsInGroup() and UnitInParty(target) then
         --we're in party with master looter
         self:SendCommMessage("EPGPLootMasterML", formatted, "PARTY", nil, "ALERT")
         self:Debug('SendCommand(PARTY): '..formatted, true)
@@ -57,7 +57,7 @@ function LootMaster:CommandReceived(prefix, message, distribution, sender)
 		-- Masterlooter wants to know from us if we'd like to have the item.
 		-- Lets show the gui and ask the player for input.
 
-		local itemID, gpvalue, ilevel, gpvalue2, binding, slot, quality, timeout, link, texture, gpGreed, notesAllowed, autoPassClassList, numButtons, buttons = strsplit("^", message)
+		local itemID, gpvalue, ilevel, gpvalue2, binding, slot, quality, timeout, link, texture, gpGreed, notesAllowed, autoPassClassList, numButtons, buttons, extraMask = strsplit("^", message)
 		if distribution == 'GUILD' or not itemID or itemID == '' or not link or link == '' then return end
 
     notesAllowed = ((tonumber(notesAllowed or 0) or 0) == 1)
@@ -65,7 +65,7 @@ function LootMaster:CommandReceived(prefix, message, distribution, sender)
     -- Send the master loot our current gear and version number
 		self:SendCommand( 'GEAR', format('%s^%s^%s', itemID, self.iVersion or 0, self:GetGearByINVTYPE(slot, 'player')), sender)
 
-    autoPassClassList = LootMaster:DecodeUnlocalizedClasses(autoPassClassList or 0)
+    autoPassClassList = LootMaster:DecodeUnlocalizedClasses(autoPassClassList, extraMask)
     if autoPassClassList and binding=='pickup' then
         -- See if we can autopass this BoP item.
         local _, playerClass = UnitClass("player");
@@ -331,34 +331,17 @@ end
 --[[ Get the enchantingSkill as number (0 if not enchanter)
 ]]--
 function LootMaster:GetEnchantingSkill()
-    local enchNameLocalized = GetSpellInfo(7411); -- Enchanting - Apprentice
-    if not enchNameLocalized then return 0 end;
-    local collapsed
-    for i=GetNumSkillLines(), 1, -1 do
-        local skillName, isHeader, isExpanded = GetSkillLineInfo(i);
-        if isHeader and not isExpanded then
-            collapsed = collapsed or {}
-            collapsed[skillName] = true
-            ExpandSkillHeader(i)
-        end
-    end
-    local rank = 0
-    for i=1, GetNumSkillLines() do
-        local skillName, _, _, skillRank = GetSkillLineInfo(i);
-        if skillName == enchNameLocalized then
-            rank = skillRank
-            break
-        end
-    end
-    if collapsed then
-        for i=GetNumSkillLines(), 1, -1 do
-            local skillName, isHeader = GetSkillLineInfo(i);
-            if isHeader and collapsed[skillName] then
-                CollapseSkillHeader(i)
+    local enchanting = GetSpellInfo(7411)
+    local professions = {GetProfessions()}
+    for _, index in pairs(professions) do
+        if index and index > 0 then
+            local name, _, rank, _, _, _, skillLine = GetProfessionInfo(index)
+            if skillLine == 333 or (enchanting and name == enchanting) then
+                return rank or 0
             end
         end
     end
-    return rank;
+    return 0
 end
 
 
